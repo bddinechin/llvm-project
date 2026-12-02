@@ -20,6 +20,7 @@
 
 #include "mlir/Dialect/LVXCF/IR/LVXCF.h"
 #include "mlir/Dialect/LVXFunc/IR/LVXFunc.h"
+#include "llvm/ADT/StringExtras.h"
 #include "llvm/ADT/TypeSwitch.h"
 #include "llvm/Support/raw_ostream.h"
 
@@ -466,21 +467,21 @@ private:
     return success();
   }
 
-  /// The bit-field family: `extfzd $rd = $rs, bitwidth, startbit`, and
-  /// `insfd` the same with the destination read through (its tied operand,
-  /// which has no field of its own). The generic arity rule cannot print
-  /// these -- it knows register operands only, and would drop both
-  /// immediates silently.
+  /// The bit-field family: `extfzd $rd = $rs, spec`, and `insfd` the same
+  /// with the destination read through (its tied operand, which has no field
+  /// of its own). The spec is `(width << 8) | startbit` (lvx-mds 17634fd),
+  /// printed in hex as objdump does. The generic arity rule cannot print
+  /// these -- it knows register operands only, and would drop the immediate
+  /// silently.
   LogicalResult emitBitfield(Operation *op, StringRef mnemonic, Value source,
-                             TypedAttr bitwidth, TypedAttr startbit) {
+                             TypedAttr spec) {
     FailureOr<std::string> rd = reg(op->getResult(0));
     FailureOr<std::string> rs = reg(source);
-    FailureOr<int64_t> w = displacement(op, bitwidth);
-    FailureOr<int64_t> b = displacement(op, startbit);
-    if (failed(rd) || failed(rs) || failed(w) || failed(b))
+    FailureOr<int64_t> f = displacement(op, spec);
+    if (failed(rd) || failed(rs) || failed(f))
       return failure();
-    os << "\t" << mnemonic << " " << *rd << " = " << *rs << ", " << *w << ", "
-       << *b << endOfOp();
+    os << "\t" << mnemonic << " " << *rd << " = " << *rs << ", 0x"
+       << llvm::utohexstr(*f, /*LowerCase=*/true) << endOfOp();
     return success();
   }
 
@@ -607,18 +608,15 @@ private:
         .Case([&](LoOp op) { return emitLoad(op, "lo", op.getBase(), op.getOffset(), op.getVariant()); })
         .Case([&](ExtfzdImmOp op) {
           return emitBitfield(op, "extfzd", op.getOperand(),
-                              op.getBitwidth2Bitwidth4Attr(),
-                              op.getStartbitAttr());
+                              op.getUpper27Lower5Attr());
         })
         .Case([&](ExtfsdImmOp op) {
           return emitBitfield(op, "extfsd", op.getOperand(),
-                              op.getBitwidth2Bitwidth4Attr(),
-                              op.getStartbitAttr());
+                              op.getUpper27Lower5Attr());
         })
         .Case([&](InsfdImmOp op) {
           return emitBitfield(op, "insfd", op.getLhs(),
-                              op.getBitwidth2Bitwidth4Attr(),
-                              op.getStartbitAttr());
+                              op.getUpper27Lower5Attr());
         })
         .Case([&](LbsoOp op) { return emitLoad(op, "lbso", op.getBase(), op.getOffset(), op.getVariant()); })
         .Case([&](LhsoOp op) { return emitLoad(op, "lhso", op.getBase(), op.getOffset(), op.getVariant()); })

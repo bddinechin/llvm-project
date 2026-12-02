@@ -2191,6 +2191,13 @@ static Value createLaneCompareF(ConversionPatternRewriter &rewriter,
   return {};
 }
 
+/// The bit-field family's field spec: since lvx-mds 17634fd one operand,
+/// the start bit in byte 0 and the width in byte 1 -- `(width << 8) | start`,
+/// carried as the `.W` twin's 32-bit immediate.
+static IntegerAttr bitfieldSpec(OpBuilder &b, unsigned width, unsigned start) {
+  return b.getI64IntegerAttr((int64_t(width) << 8) | start);
+}
+
 /// A quad's mask, from the two pair compares its halves give.
 ///
 /// `COMP*` writes its lane bits starting at bit 0 and clears the rest (since
@@ -2216,8 +2223,7 @@ static Value combineHalfMasks(ConversionPatternRewriter &rewriter, Location loc,
                               Type regTy, unsigned halfLanes, Value lo,
                               Value hi) {
   return rewriter.create<lvx::InsfdImmOp>(
-      loc, regTy, hi, lo, rewriter.getI64IntegerAttr(halfLanes),
-      rewriter.getI64IntegerAttr(halfLanes));
+      loc, regTy, hi, lo, bitfieldSpec(rewriter, halfLanes, halfLanes));
 }
 
 struct VectorCmpIToLVX : public OpConversionPattern<arith::CmpIOp> {
@@ -3275,8 +3281,7 @@ struct VectorExtractToLVX : public OpConversionPattern<vector::ExtractOp> {
     }
     Type regTy = getTypeConverter()->convertType(op.getType());
     rewriter.replaceOpWithNewOp<lvx::ExtfzdImmOp>(
-        op, regTy, single, rewriter.getI64IntegerAttr(bits),
-        rewriter.getI64IntegerAttr(offset));
+        op, regTy, single, bitfieldSpec(rewriter, bits, offset));
     return success();
   }
 };
@@ -3328,8 +3333,7 @@ struct VectorFromElementsToLVX
       for (unsigned k = 0; k != perUnit; ++k)
         acc = rewriter.create<lvx::InsfdImmOp>(
             loc, regTy, elements[u * perUnit + k], acc,
-            rewriter.getI64IntegerAttr(bits),
-            rewriter.getI64IntegerAttr(k * bits));
+            bitfieldSpec(rewriter, bits, k * bits));
       parts.push_back(acc);
     }
     if (units == 1)
@@ -3371,8 +3375,7 @@ struct VectorInsertToLVX : public OpConversionPattern<vector::InsertOp> {
           Value into = copyOfUnits(rewriter, loc, src, unit, 1, units);
           single = rewriter.create<lvx::InsfdImmOp>(
               loc, into.getType(), single, into,
-              rewriter.getI64IntegerAttr(bits),
-              rewriter.getI64IntegerAttr(offset));
+              bitfieldSpec(rewriter, bits, offset));
         }
         parts.push_back(single);
         ++unit;

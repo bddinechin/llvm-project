@@ -138,7 +138,7 @@ func.func @extract_i64x2(%a: memref<4xi64>) -> i64 {
 // ROW: vector.extract | f32x4
 // CHECK-LABEL: @extract_f32x4
 // CHECK: lvx.lane %{{.*}}[1]
-// CHECK: lvx.extfzd %{{.*}}, 32 : i64, 0 : i64
+// CHECK: lvx.extfzd_i %{{.*}}, 8192 : i64
 func.func @extract_f32x4(%a: memref<8xf32>) -> f32 {
   %i = arith.constant 0 : index
   %x = vector.load %a[%i] : memref<8xf32>, vector<4xf32>
@@ -151,7 +151,7 @@ func.func @extract_f32x4(%a: memref<8xf32>) -> f32 {
 
 // ROW: vector.extract | i8x16
 // CHECK-LABEL: @extract_i8x16
-// CHECK: lvx.extfzd %{{.*}}, 8 : i64, 40 : i64
+// CHECK: lvx.extfzd_i %{{.*}}, 2088 : i64
 func.func @extract_i8x16(%a: memref<32xi8>) -> i8 {
   %i = arith.constant 0 : index
   %x = vector.load %a[%i] : memref<32xi8>, vector<16xi8>
