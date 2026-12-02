@@ -28,6 +28,7 @@
 #include "mlir/Support/LLVM.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/Support/Debug.h"
+#include <limits>
 #include <optional>
 
 namespace mlir {
@@ -1423,6 +1424,25 @@ static Operation *vectorizeAffineForOp(AffineForOp forOp,
         // Make sure we don't create a default terminator in the loop body as
         // the proper terminator will be added during vectorization.
       });
+  // Carry the scalar loop's discardable attributes. [LVX] `lvx.safelen`, the
+  // smallest distance of a lexically backward memory dependence, is in
+  // iterations, and one vector iteration covers `newStep / step` scalar ones:
+  // it becomes floor(safelen / factor), except the IVDEP sentinel INT_MAX,
+  // which no factor changes. A loop of the nest rebuilt around the vectorized
+  // one keeps its step, and the factor 1 leaves its safelen alone.
+  vecForOp->setDiscardableAttrs(forOp->getDiscardableAttrDictionary());
+  if (auto safelen = vecForOp->getAttrOfType<IntegerAttr>("lvx.safelen")) {
+    int64_t factor = newStep / forOp.getStepAsInt();
+    if (safelen.getInt() != std::numeric_limits<int32_t>::max() &&
+        factor > 1) {
+      int64_t scaled = safelen.getInt() / factor;
+      if (scaled > 1)
+        vecForOp->setAttr("lvx.safelen",
+                          state.builder.getI64IntegerAttr(scaled));
+      else
+        vecForOp->removeAttr("lvx.safelen");
+    }
+  }
 
   // Register loop-related replacements:
   //   1) The new vectorized loop is registered as vector replacement of the

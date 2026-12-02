@@ -3721,6 +3721,10 @@ struct ForToLVX : public OpConversionPattern<scf::ForOp> {
     auto newFor = rewriter.create<lvx_scf::ForOp>(
         op.getLoc(), resultTypes, adaptor.getLowerBound(),
         adaptor.getUpperBound(), adaptor.getStep(), adaptor.getInitArgs());
+    // The same loop, iteration for iteration, so what is said of it as a
+    // discardable attribute stays true -- `lvx.safelen`, which the modulo
+    // scheduler reads, from `-lvx-affine-safelen` or the source.
+    newFor->setDiscardableAttrs(op->getDiscardableAttrDictionary());
 
     Block *oldBody = op.getBody();
     SmallVector<Type> argTypes{regTy};

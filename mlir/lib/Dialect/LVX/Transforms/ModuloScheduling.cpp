@@ -151,10 +151,30 @@ FailureOr<ModuloProblem> ModuloProblem::build(lvx_scf::ForOp loop) {
     }
   }
 
-  // Memory, conservatively: any two accesses of which at least one writes
-  // keep their program order within an iteration, and do not cross one.
-  // Without a dependence test this is all that can be said, and it is what
-  // keeps the period honest rather than optimistic.
+  // Memory. There is no dependence test here: any two accesses of which at
+  // least one writes are assumed to touch the same location. Within an
+  // iteration they keep their program order (MemIntra, built from that
+  // alone and never relaxed). Across the back edge:
+  //
+  //  - FORWARD, a before b: a(i) -> b(i+1). Implied by the intra arc in the
+  //    modulo graph, since omega >= 1 only weakens it, but stated anyway: a
+  //    graph that copies the body (the unroll bound below, an unroller) has
+  //    no intra arc between a in one copy and b in the next, and loses the
+  //    dependence without it. `lvx.safelen` says nothing about these, and
+  //    must not: IVDEP is NOT independent iterations.
+  //  - BACKWARD, b after a: b(i) -> a(i+1). This is what `lvx.safelen`
+  //    bounds (kSafelenAttr): a backward dependence, if any, is at distance
+  //    safelen or more, so the arc is carried at omega = safelen -- GCC's
+  //    lvx_lms_build_graph. Beyond kMaxMemoryDistance it cannot be carried
+  //    as an arc that binds, so it is dropped and the smallest dropped
+  //    safelen recorded; the ladder refuses a schedule with that many
+  //    iterations in flight or more.
+  //  - a store to its own next iteration, at distance one: a same-statement
+  //    output dependence, which vectorization preserves and therefore no
+  //    safelen excludes. A one-cycle circuit, which never binds.
+  int64_t safelen = 1;
+  if (auto attr = loop->getAttrOfType<IntegerAttr>(kSafelenAttr))
+    safelen = std::max<int64_t>(1, attr.getInt());
   for (unsigned a = 0; a != p.ops.size(); ++a) {
     if (!readsMemory(p.ops[a]) && !writesMemory(p.ops[a]))
       continue;
@@ -165,7 +185,12 @@ FailureOr<ModuloProblem> ModuloProblem::build(lvx_scf::ForOp loop) {
       if (!touches || (!writesMemory(p.ops[a]) && !writesMemory(p.ops[b])))
         continue;
       arc(a, b, 1, 0, ModuloArcKind::MemIntra);
-      arc(b, a, 1, 1, ModuloArcKind::MemCross);
+      if (safelen > 1)
+        arc(a, b, 1, 1, ModuloArcKind::MemCross); // forward, implied
+      if (safelen <= kMaxMemoryDistance)
+        arc(b, a, 1, safelen, ModuloArcKind::MemCross);
+      else if (!p.droppedSafelen || *p.droppedSafelen > safelen)
+        p.droppedSafelen = safelen;
     }
   }
 
@@ -374,6 +399,22 @@ std::optional<ModuloSchedule> mlir::lvx::scheduleLoop(const ModuloProblem &p,
         refuse(*bad);
         continue;
       }
+    // The drop rule, checked rather than assumed: a backward memory arc left
+    // out at distance `droppedSafelen` is absent from this schedule only if
+    // no two iterations that far apart overlap. Counted on the span with the
+    // last write's latency, as GCC's `nstageslat`: a correctness gate is not
+    // loosened by where a makespan is measured to.
+    if (p.droppedSafelen) {
+      int64_t span = 0;
+      for (unsigned i = 0; i != p.ops.size(); ++i)
+        span = std::max(span, s.dates[i] + p.write[i]);
+      int64_t inFlight = std::max(maxStage + 1, (span + ii - 1) / ii);
+      if (*p.droppedSafelen < inFlight) {
+        refuse("safelen " + Twine(*p.droppedSafelen) + " below the " +
+               Twine(inFlight) + " iterations in flight");
+        continue;
+      }
+    }
     // One stage: nothing crosses the back edge, and nothing to build.
     if (maxStage == 0)
       return s;

@@ -157,6 +157,9 @@ public:
         arith::ConstantIndexOp::create(rewriter, loc, op.getStepAsInt());
     auto scfForOp = scf::ForOp::create(rewriter, loc, lowerBound, upperBound,
                                        step, op.getInits());
+    // [LVX] Same iterations, same step: what is said of the loop as
+    // discardable attributes (`lvx.safelen`) is still true of it.
+    scfForOp->setDiscardableAttrs(op->getDiscardableAttrDictionary());
     rewriter.eraseBlock(scfForOp.getBody());
     rewriter.inlineRegionBefore(op.getRegion(), scfForOp.getRegion(),
                                 scfForOp.getRegion().end());

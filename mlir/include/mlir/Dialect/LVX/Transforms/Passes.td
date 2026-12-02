@@ -136,6 +136,23 @@ def LVXIfConvertPass
                            "lvx_cf::LVXCFDialect"];
 }
 
+def LVXAffineSafelenPass
+    : Pass<"lvx-affine-safelen", "::mlir::func::FuncOp"> {
+  let summary = "Give each affine.for the `lvx.safelen` its dependences allow";
+  let description = [{
+    IVDEP from the affine dependence test, for the modulo scheduler, which
+    sees the loop only after `-convert-to-lvx` and has no dependence test of
+    its own. `lvx.safelen` is the smallest distance of a lexically BACKWARD
+    loop-carried memory dependence -- the longest vector the loop can be
+    executed in -- and 2147483647 (GCC's `#pragma GCC ivdep`) when there is
+    none. Lexically forward dependences are not counted and not claimed
+    absent: IVDEP is not independent iterations. Run it before
+    `-affine-super-vectorize` and `-lower-affine`, which carry the attribute.
+    A safelen already on a loop is kept when it is larger.
+  }];
+  let dependentDialects = ["::mlir::affine::AffineDialect"];
+}
+
 def LVXLowerVectorTransfersPass
     : Pass<"lvx-lower-vector-transfers", "::mlir::func::FuncOp"> {
   let summary = "Hoist loop-carried vector transfers into iter_args, then lower the rest to load/store/broadcast";

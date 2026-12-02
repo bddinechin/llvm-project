@@ -1,4 +1,5 @@
 add_mlir_dialect_library(MLIRLVXTransforms
+  AffineSafelen.cpp
   Combine.cpp
   LowerVectorTransfers.cpp
   RegisterAllocation.cpp
@@ -27,6 +28,8 @@ add_mlir_dialect_library(MLIRLVXTransforms
   MLIRLVXCFDialect
   MLIRLVXFuncDialect
   MLIRLVXSCFDialect
+  MLIRAffineAnalysis
+  MLIRAffineDialect
   MLIRFuncDialect
   MLIRLinalgTransforms
   MLIRMemRefDialect

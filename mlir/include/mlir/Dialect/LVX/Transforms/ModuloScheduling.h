@@ -63,6 +63,23 @@ constexpr llvm::StringLiteral kKeepDatesAttr = "lvx.keep_dates";
 /// the dated ones leave.
 constexpr llvm::StringLiteral kKernelDateAttr = "lvx.kernel_date";
 
+/// On a loop: every lexically BACKWARD loop-carried memory dependence of its
+/// body -- from an access to one that precedes it in the body, in a later
+/// iteration -- is at a distance of this many iterations or more. Lexically
+/// FORWARD dependences are unrestricted. This is the vectorizer's legality
+/// condition, the length of the longest vector the loop can be executed in,
+/// and Cray's IVDEP when unbounded; it is NOT a claim that the iterations are
+/// independent. GCC's `loop->safelen`, with its sentinel: kIvdepSafelen.
+/// Set by `-lvx-affine-safelen`, carried by `-affine-super-vectorize`,
+/// `-lower-affine` and `-convert-to-lvx`, and read when the memory arcs are
+/// built. A transformation after which one iteration covers k of the old
+/// ones must divide it by k (kIvdepSafelen excepted) or drop it.
+constexpr llvm::StringLiteral kSafelenAttr = "lvx.safelen";
+/// No backward dependence at any distance: `#pragma GCC ivdep`'s INT_MAX.
+constexpr int64_t kIvdepSafelen = 2147483647;
+/// The farthest memory arc carried as an arc; GCC's LVX_LMS_MAX_DELTA.
+constexpr int64_t kMaxMemoryDistance = 8;
+
 /// Where an arc came from: GCC's `lvx_lms_arc_kind`, restricted to what this
 /// IR has. SSA leaves no register anti or output dependence but a tie's, and
 /// `lvx_scf.for` has no early exit, so there is no control kind.
@@ -70,7 +87,8 @@ enum class ModuloArcKind {
   RegRaw,   ///< a value read, possibly in a later iteration
   RegWar,   ///< a tie: the reader of the tied operand precedes the overwrite
   MemIntra, ///< two accesses, one a write, in one iteration
-  MemCross, ///< the same pair across the back edge, distance one
+  MemCross, ///< the same pair across the back edge, at distance one, or
+            ///< at `lvx.safelen` for a backward one
 };
 
 /// One arc of the dependence graph. At initiation interval II it constrains a
@@ -129,6 +147,11 @@ struct ModuloProblem {
   unsigned liveThrough = 0;
   int64_t recMII = 1;
   int64_t resMII = 1;
+  /// The smallest `lvx.safelen` whose backward memory arcs were left out for
+  /// reaching farther than kMaxMemoryDistance, if any. Leaving them out is
+  /// sound only while fewer iterations than that are in flight, which the
+  /// ladder checks: GCC's `dropped_safelen`.
+  std::optional<int64_t> droppedSafelen;
 
   /// The nodes an engine dates: the operations, then the induction.
   unsigned numNodes() const { return ops.size() + (induction ? 1 : 0); }
