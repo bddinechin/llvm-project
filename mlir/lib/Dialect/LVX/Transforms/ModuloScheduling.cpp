@@ -28,6 +28,7 @@
 
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/Support/Debug.h"
+#include "llvm/Support/Format.h"
 
 #define DEBUG_TYPE "lvx-modulo-schedule"
 
@@ -405,6 +406,80 @@ void mlir::lvx::annotateSchedule(const ModuloProblem &p,
 // The pass.
 //===----------------------------------------------------------------------===//
 
+/// What unrolling the body u times would give, as a lower bound per original
+/// iteration: max(RecMII_u, ResMII_u) / u. The u-unrolled graph is built, not
+/// estimated: copies 0..u-1 of each operation, an arc (s, d, theta, omega)
+/// from copy k going to copy (k + omega) mod u at distance (k + omega) div u,
+/// and ONE induction for the unrolled body -- its increment and its demand
+/// are paid once per u iterations, every copy reading it at distance one.
+/// Measurement only (-debug-only=lvx-unroll-bound): nothing unrolls yet.
+static void traceUnrollBounds(const ModuloProblem &p,
+                              std::optional<int64_t> chosen) {
+  unsigned n = p.ops.size();
+  unsigned iv = n; // the induction's node, when there is one
+  auto line = [&](unsigned u, int64_t &rec, int64_t &res) {
+    ParametricLabelCorrecting g;
+    unsigned nodes = n * u + (p.induction ? 1 : 0);
+    for (unsigned i = 0; i != nodes + 1; ++i)
+      g.addNode();
+    for (unsigned i = 0; i != nodes; ++i)
+      g.addArc(0, i + 1, 0, 0);
+    auto node = [&](unsigned op, unsigned k) {
+      return op == iv ? n * u : k * n + op;
+    };
+    for (const ModuloArc &a : p.arcs) {
+      if (a.src == iv && a.dst == iv) {
+        g.addArc(node(iv, 0) + 1, node(iv, 0) + 1, a.theta, 1);
+        continue;
+      }
+      for (unsigned k = 0; k != u; ++k) {
+        if (a.src == iv) {
+          g.addArc(node(iv, 0) + 1, node(a.dst, k) + 1, a.theta, 1);
+          continue;
+        }
+        int64_t to = k + a.omega;
+        if (a.dst == iv) {
+          g.addArc(node(a.src, k) + 1, node(iv, 0) + 1, a.theta,
+                   to >= int64_t(u) ? 1 : 0);
+          continue;
+        }
+        g.addArc(node(a.src, k) + 1, node(a.dst, to % u) + 1, a.theta,
+                 to / u);
+      }
+    }
+    rec = g.solve(1) == ParametricLabelCorrecting::Result::Solved
+              ? g.getPeriod()
+              : -1;
+    res = 0;
+    for (unsigned r = 0; r != kNumResources; ++r) {
+      int64_t d = 0;
+      for (unsigned i = 0; i != p.numNodes(); ++i)
+        d += int64_t(p.demand[i][r]) * (i == iv ? 1 : u);
+      if (kResourceAvailability[r] && d)
+        res = std::max<int64_t>(res, (d + kResourceAvailability[r] - 1) /
+                                         kResourceAvailability[r]);
+    }
+  };
+  llvm::dbgs() << "lvx-unroll-bound: " << lvx_scf::ForOp(p.loop).getLoc() << " ops " << n
+               << (p.induction ? "+iv" : "") << " demand";
+  for (unsigned r = 0; r != kNumResources; ++r) {
+    unsigned d = 0;
+    for (const ResourceVector &v : p.demand)
+      d += v[r];
+    if (d)
+      llvm::dbgs() << " " << kResourceName[r] << "=" << d << "/"
+                   << kResourceAvailability[r];
+  }
+  llvm::dbgs() << " chosenII " << (chosen ? Twine(*chosen) : Twine("none"));
+  for (unsigned u : {1u, 2u, 4u}) {
+    int64_t rec, res;
+    line(u, rec, res);
+    llvm::dbgs() << llvm::format(" | u=%u rec %lld res %lld -> %.2f", u, rec, res,
+                           double(std::max(rec, res)) / u);
+  }
+  llvm::dbgs() << "\n";
+}
+
 LogicalResult mlir::lvx::moduloScheduleFunction(lvx_func::FuncOp func,
                                                 const ModuloDriverOptions &o) {
   // The copies a tie needs are instructions the stages must place, so they
@@ -440,6 +515,9 @@ LogicalResult mlir::lvx::moduloScheduleFunction(lvx_func::FuncOp func,
       if (!s)
         why = dspWhy;
     }
+    DEBUG_WITH_TYPE("lvx-unroll-bound",
+                    traceUnrollBounds(*p, s ? std::optional<int64_t>(s->ii)
+                                            : std::nullopt));
 
     if (!s) {
       loop.emitRemark("not software-pipelined: no period from ")
