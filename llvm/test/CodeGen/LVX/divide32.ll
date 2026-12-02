@@ -17,7 +17,7 @@
 
 define signext i32 @sdiv32(i32 signext %a, i32 signext %b) {
 ; CHECK-LABEL: sdiv32:
-; CHECK-NOT:     extfsd
+; CHECK-NOT:     {{extfsd|sxwd}}
 ; CHECK:         divmodw.sx $r0r1 = $r0, $r1
   %r = sdiv i32 %a, %b
   ret i32 %r
@@ -55,7 +55,7 @@ define signext i32 @divrem32(i32 signext %a, i32 signext %b) {
 ; ComputeNumSignBitsForTargetNode reports, so nothing extends them again.
 define i64 @widened(i32 signext %a, i32 signext %b) {
 ; CHECK-LABEL: widened:
-; CHECK-NOT:     extfsd
+; CHECK-NOT:     {{extfsd|sxwd}}
 ; CHECK:         divmodw.sx $r0r1 = $r0, $r1
   %r = sdiv i32 %a, %b
   %s = sext i32 %r to i64

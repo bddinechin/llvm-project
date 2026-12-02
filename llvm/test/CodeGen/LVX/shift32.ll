@@ -26,7 +26,7 @@
 define signext i32 @sra32(i32 signext %a, i32 signext %b) {
 ; CHECK-LABEL: sra32:
 ; CHECK-NOT:     andd
-; CHECK-NOT:     extfsd
+; CHECK-NOT:     {{extfsd|sxwd}}
 ; CHECK:         sraw.sx $r0 = $r0, $r1
 ; CHECK-NEXT:    ;;
 ; CHECK-NEXT:    ret
@@ -53,7 +53,7 @@ define signext i32 @shl32(i32 signext %a, i32 signext %b) {
 ; there is nothing left to do.
 define i64 @sra32_widened(i32 signext %a, i32 signext %b) {
 ; CHECK-LABEL: sra32_widened:
-; CHECK-NOT:     extfsd
+; CHECK-NOT:     {{extfsd|sxwd}}
 ; CHECK:         sraw.sx $r0 = $r0, $r1
   %r = ashr i32 %a, %b
   %s = sext i32 %r to i64

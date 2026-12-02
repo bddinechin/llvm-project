@@ -23,7 +23,7 @@ define i64 @zl(ptr %p) {
 ; byte sign-extension: bit 0 is the value and bits 1-7 are not its sign.
 ; CHECK-LABEL: sl:
 ; CHECK:      lbz $r0 = 0[$r0]
-; CHECK:      extfsd $r0 = $r0, 1, 0
+; CHECK:      extfsd $r0 = $r0, 256
 define i64 @sl(ptr %p) {
   %b = load i1, ptr %p
   %z = sext i1 %b to i64

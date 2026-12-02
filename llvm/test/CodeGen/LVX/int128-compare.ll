@@ -85,7 +85,7 @@ define i128 @neg(i128 %a) {
 define i128 @nope(i128 %a) {
 ; CHECK-LABEL: nope:
 ; CHECK-NOT:     maked
-; CHECK:         notq $r0r1 = $r0r1
+; CHECK:         niorq $r0r1 = $r0r1, $r0r1
   %r = xor i128 %a, -1
   ret i128 %r
 }

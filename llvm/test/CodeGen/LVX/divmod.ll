@@ -64,7 +64,7 @@ define i64 @divmod_shared(i64 %a, i64 %b) {
 ; during type legalization (divide32.ll says why it cannot be a pattern over the
 ; promoted form), so what follows is one instruction and no extension at all.
 ; CHECK-LABEL: sdiv32:
-; CHECK-NOT: extfsd
+; CHECK-NOT: {{extfsd|sxwd}}
 ; CHECK: divmodw.sx $r{{[0-9]+}}r{{[0-9]+}} = $r{{[0-9]+}}, $r{{[0-9]+}}
 define i32 @sdiv32(i32 %a, i32 %b) {
   %r = sdiv i32 %a, %b

@@ -349,6 +349,17 @@ defm : NotLogicPat<GPR, ANDND_DWRR0, IORND_DWRR0, NANDD_DWRR0, NIORD_DWRR0,
 defm : NotLogicPat<GPR128, ANDNQ_QWRR0, IORNQ_QWRR0, NANDQ_QWRR0, NIORQ_QWRR0,
                    NEORQ_QWRR0>;
 
+// NOT itself. notd/notq/notw are Synthetics since lvx-mds f7d7007: NIOR with
+// its one operand given twice, ~(x | x) = ~x. The generator used to emit these
+// patterns from NOT's own Behavior; a Synthetic has none, so they are written
+// here. notw's modifier picks the extension of the 32-bit result: 0 zero, 1 sign.
+def : Pat<(not GPR:$rZ),       (NIORD_DWRR0 GPR:$rZ, GPR:$rZ)>;
+def : Pat<(not GPR128:$rP),    (NIORQ_QWRR0 GPR128:$rP, GPR128:$rP)>;
+def : Pat<(and (not GPR:$rZ), 4294967295),
+          (NIORW_WWRR0 GPR:$rZ, GPR:$rZ, 0)>;
+def : Pat<(sext_inreg (not GPR:$rZ), i32),
+          (NIORW_WWRR0 GPR:$rZ, GPR:$rZ, 1)>;
+
 // ---- The scaled adds -------------------------------------------------------
 //
 // ADDX<n>D computes rY + (rZ << log2 n), one ALU_TINY syllable, and the family
@@ -604,20 +615,20 @@ def : Pat<(srl GPR128:$rP, uimm6imm:$imm), (SRLQ_QSWRI GPR128:$rP, uimm6imm:$imm
 
 // ---- Sign extension from a narrower width ---------------------------------
 //
-// "extfsd $rW = $rZ, width, start" extracts the width-bit field of $rZ
-// starting at bit start, sign extending from its top bit -- so sign-extending
-// a value that is really n bits wide is the n-bit field at 0. This is what a
-// signext parameter or return value needs, and what the type legalizer asks
-// for as sext_inreg. (The immediate was a stop bit, n-1, until the ISA's
-// stopbit -> bitwidth rename of 2026-09.)
+// This is what a signext parameter or return value needs, and what the type
+// legalizer asks for as sext_inreg. At 8, 16 and 32 bits it is sxbd, sxhd and
+// sxwd, one syllable each.
+//
 // i1 is a BOOLEAN being spread to all-ones or zero, which is what a compare
-// result becomes when used as a mask. One bit, sign-extended, is exactly a
-// 1-wide field extract -- and it is reachable only where a packed FP compare
-// produces one, so an lvx_2 build was the first to need it.
-def : Pat<(sext_inreg GPR:$rZ, i1),  (EXTFSD_BFWR GPR:$rZ,  1, 0)>;
-def : Pat<(sext_inreg GPR:$rZ, i8),  (EXTFSD_BFWR GPR:$rZ,  8, 0)>;
-def : Pat<(sext_inreg GPR:$rZ, i16), (EXTFSD_BFWR GPR:$rZ, 16, 0)>;
-def : Pat<(sext_inreg GPR:$rZ, i32), (EXTFSD_BFWR GPR:$rZ, 32, 0)>;
+// result becomes when used as a mask. One bit, sign-extended, is a 1-wide field
+// extract at bit 0 -- and it is reachable only where a packed FP compare
+// produces one, so an lvx_2 build was the first to need it. Since lvx-mds
+// 17634fd the field is ONE operand, (width << 8) | start, and there is no
+// in-word immediate form: a literal spec is the .W twin, 0x100 here.
+def : Pat<(sext_inreg GPR:$rZ, i1),  (EXTFSD_DXFWRR_W GPR:$rZ, 0x100)>;
+def : Pat<(sext_inreg GPR:$rZ, i8),  (SXBD_DSXWR GPR:$rZ)>;
+def : Pat<(sext_inreg GPR:$rZ, i16), (SXHD_DSXWR GPR:$rZ)>;
+def : Pat<(sext_inreg GPR:$rZ, i32), (SXWD_DSXWR GPR:$rZ)>;
 
 // ---- Unary integer --------------------------------------------------------
 
@@ -830,7 +841,7 @@ def : Pat<(fnearbyint f16:$a), (FROUNDH_FHMO0 f16:$a, 7)>;
 // it as the string lvx-gcc takes (".v16") and maps it to this 0..7 encoding.
 //
 // One pattern per encoding, with the lanecount as a LITERAL, which is how every
-// other modifier in this file is written (EXTFSD_BFWR GPR:$rZ, 16, 0). A single
+// other modifier in this file is written (NIORW_WWRR0 ..., 1, above). A single
 // pattern with a named `timm:$lanecount' does not work: the generated
 // `lanecount' operand is an Operand<i32>, LVX has no legal i32, so a named
 // operand of that type has no type set and TableGen refuses the pattern. Eight
