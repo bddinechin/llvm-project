@@ -149,7 +149,23 @@ def LVXAffineSafelenPass
     absent: IVDEP is not independent iterations. Run it before
     `-affine-super-vectorize` and `-lower-affine`, which carry the attribute.
     A safelen already on a loop is kept when it is larger.
+
+    Two accesses through DIFFERENT memrefs are independent only when they
+    provably reach disjoint storage (MemoryObjects.h): distinct allocations,
+    an argument carrying `lvx.assert_noalias`, or different results of one
+    `memref.distinct_objects`; otherwise a backward dependence at distance one
+    is assumed. The affine test itself takes any two distinct memref values
+    to be disjoint -- views of one buffer included -- which this does not.
+    `assume-distinct-memrefs` restores that premise for arguments: every
+    memref argument is then taken to be isolated, but two views of one
+    object still are not disjoint.
   }];
+  let options = [
+    Option<"assumeDistinctMemrefs", "assume-distinct-memrefs", "bool",
+           /*default=*/"true",
+           "Take every memref argument to reach storage no other argument "
+           "reaches, as the affine analysis and vectorizer do">,
+  ];
   let dependentDialects = ["::mlir::affine::AffineDialect"];
 }
 

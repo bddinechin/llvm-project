@@ -1832,6 +1832,12 @@ def ConvertToLVXPass : Pass<"convert-to-lvx", "ModuleOp"> {
     structure this dialect (and later register allocation / software
     pipelining passes) rely on.
   }];
+  let options = [
+    Option<"assumeDistinctMemrefs", "assume-distinct-memrefs", "bool",
+           /*default=*/"false",
+           "Tag every memref argument's accesses as isolated, as though each "
+           "carried `lvx.assert_noalias` (MemoryObjects.h)">,
+  ];
   let dependentDialects = [
     "lvx::LVXDialect", "lvx_cf::LVXCFDialect", "lvx_scf::LVXSCFDialect",
     "lvx_func::LVXFuncDialect", "vector::VectorDialect"

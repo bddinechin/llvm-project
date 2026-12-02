@@ -37,6 +37,7 @@
 
 #include "mlir/Dialect/LVX/Transforms/Passes.h"
 
+#include "mlir/Dialect/LVX/Analysis/MemoryObjects.h"
 #include "mlir/Dialect/LVX/IR/LVX.h"
 #include "mlir/Dialect/LVX/IR/LVXImmediates.h"
 #include "mlir/Dialect/LVX/IR/LVXLatency.h"
@@ -577,7 +578,7 @@ private:
           addEdge(*lastBarrier, i, 0);
         if (reads || writes) {
           for (auto [j, wrote] : memoryOps)
-            if (wrote || writes)
+            if ((wrote || writes) && !accessesDisjoint(nodes[j].op, op))
               addEdge(j, i, 1);
           memoryOps.push_back({(unsigned)i, writes});
           n.touchesMemory = true;
@@ -663,7 +664,8 @@ private:
                                : 0u});
     for (auto [a, writesA] : memory)
       for (auto [b, writesB] : memory)
-        if (writesA || writesB)
+        if ((writesA || writesB) &&
+            (a == b || !accessesDisjoint(nodes[a].op, nodes[b].op)))
           carried.push_back({a, b, 1});
   }
 
@@ -981,7 +983,7 @@ static unsigned cyclicBound(ArrayRef<Block *> path) {
   };
   DenseMap<unsigned, Access> firstWriter, lastWriter;
   DenseMap<unsigned, SmallVector<Access, 2>> incomingReaders, trailingReaders;
-  SmallVector<std::pair<unsigned, bool>> memory;
+  SmallVector<std::tuple<unsigned, bool, Operation *>> memory;
 
   unsigned length = 0, offset = 0;
   for (Block *block : path) {
@@ -1013,7 +1015,7 @@ static unsigned cyclicBound(ArrayRef<Block *> path) {
         bool reads = effects.hasEffect<MemoryEffects::Read>();
         bool writes = effects.hasEffect<MemoryEffects::Write>();
         if (reads || writes)
-          memory.push_back({at, writes});
+          memory.push_back({at, writes, &op});
       }
     }
     // The branch out of this block is taken every trip, so the pipeline
@@ -1054,9 +1056,9 @@ static unsigned cyclicBound(ArrayRef<Block *> path) {
       note(rd.at,
            rd.cycle + 1 > first.cycle ? rd.cycle + 1 - first.cycle : 0u,
            first.at);
-  for (auto [a, writesA] : memory)
-    for (auto [b, writesB] : memory)
-      if (writesA || writesB)
+  for (auto [a, writesA, opA] : memory)
+    for (auto [b, writesB, opB] : memory)
+      if ((writesA || writesB) && (opA == opB || !accessesDisjoint(opA, opB)))
         note(a, 1, b);
   return std::max(length, bound);
 }

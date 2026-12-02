@@ -26,9 +26,12 @@
 // execution preserves as it preserves any same-statement order, and which the
 // scheduler keeps as its own arc; and a read-after-read, which is none.
 //
-// The assumptions are the affine analysis's: distinct memref values do not
-// alias (as `-affine-super-vectorize` and `isLoopMemoryParallel` assume), and
-// a loop with any other memory effect in it gets no attribute.
+// Different memrefs are independent only when they provably reach disjoint
+// storage (MemoryObjects.h) -- not merely for being different values, which
+// is the affine test's own premise and would make two overlapping views of
+// one buffer independent. `assume-distinct-memrefs` (the default, for now)
+// takes every memref argument to be isolated, as the vectorizer does. A loop
+// with any other memory effect in it gets no attribute.
 //
 //===----------------------------------------------------------------------===//
 
@@ -36,6 +39,7 @@
 #include "mlir/Dialect/Affine/Analysis/Utils.h"
 #include "mlir/Dialect/Affine/IR/AffineOps.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
+#include "mlir/Dialect/LVX/Analysis/MemoryObjects.h"
 #include "mlir/Dialect/LVX/Transforms/ModuloScheduling.h"
 #include "mlir/Dialect/LVX/Transforms/Passes.h"
 #include "mlir/Interfaces/SideEffectInterfaces.h"
@@ -69,7 +73,8 @@ static bool precedesInBody(Operation *src, Operation *dst, AffineForOp loop) {
 }
 
 /// The loop's safelen, or nothing when the accesses cannot all be analyzed.
-static std::optional<int64_t> safelenOf(AffineForOp loop) {
+static std::optional<int64_t> safelenOf(AffineForOp loop,
+                                        bool assumeDistinct) {
   SmallVector<Operation *> accesses;
   WalkResult walk = loop.walk([&](Operation *op) {
     if (isa<AffineReadOpInterface, AffineWriteOpInterface>(op)) {
@@ -100,6 +105,22 @@ static std::optional<int64_t> safelenOf(AffineForOp loop) {
       // scheduler's intra-iteration arc orders it.
       if (precedesInBody(src, dst, loop))
         continue;
+      // Different memrefs: the affine test would call them independent for
+      // being different values. Only disjoint storage makes them so; two
+      // views of one buffer, or two arguments nobody vouched for, may meet
+      // at any distance, and one is the floor.
+      Value srcMem = srcAccess.memref;
+      Value dstMem = MemRefAccess(dst).memref;
+      if (srcMem != dstMem) {
+        if (lvx::provablyDisjoint(lvx::memoryObjectOf(srcMem, assumeDistinct),
+                                  lvx::memoryObjectOf(dstMem, assumeDistinct)))
+          continue;
+        LLVM_DEBUG(llvm::dbgs() << "lvx-affine-safelen: not provably "
+                                   "disjoint: "
+                                << *src << " -> " << *dst << "\n");
+        safelen = 1;
+        continue;
+      }
       SmallVector<DependenceComponent, 2> components;
       DependenceResult r = checkMemrefAccessDependence(
           srcAccess, MemRefAccess(dst), depth, /*constraints=*/nullptr,
@@ -128,10 +149,12 @@ static std::optional<int64_t> safelenOf(AffineForOp loop) {
 namespace {
 struct LVXAffineSafelenPass
     : public lvx::impl::LVXAffineSafelenPassBase<LVXAffineSafelenPass> {
+  using LVXAffineSafelenPassBase::LVXAffineSafelenPassBase;
   void runOnOperation() override {
     Builder b(&getContext());
     getOperation()->walk([&](AffineForOp loop) {
-      std::optional<int64_t> computed = safelenOf(loop);
+      std::optional<int64_t> computed =
+          safelenOf(loop, assumeDistinctMemrefs);
       if (!computed)
         return;
       // A safelen already there (written in the source, the pragma's

@@ -13,6 +13,7 @@ add_mlir_conversion_library(MLIRConvertToLVX
   MLIRFuncDialect
   MLIRIndexDialect
   MLIRIR
+  MLIRLVXAnalysis
   MLIRLVXCFDialect
   MLIRLVXDialect
   MLIRLVXFuncDialect

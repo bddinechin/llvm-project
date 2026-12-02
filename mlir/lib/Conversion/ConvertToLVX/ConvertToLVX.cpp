@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "mlir/Conversion/ConvertToLVX/ConvertToLVX.h"
+#include "mlir/Dialect/LVX/Analysis/MemoryObjects.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/ControlFlow/IR/ControlFlowOps.h"
@@ -872,6 +873,20 @@ static FailureOr<Value> computeAddress(ConversionPatternRewriter &rewriter,
   return address;
 }
 
+/// `memref.distinct_objects` emits nothing: each result is its operand's
+/// register. What it asserts has already been read -- the pass tags every
+/// access with the objects it reaches before converting (MemoryObjects.h).
+struct DistinctObjectsToLVX
+    : public OpConversionPattern<memref::DistinctObjectsOp> {
+  using OpConversionPattern::OpConversionPattern;
+  LogicalResult
+  matchAndRewrite(memref::DistinctObjectsOp op, OpAdaptor adaptor,
+                  ConversionPatternRewriter &rewriter) const override {
+    rewriter.replaceOp(op, adaptor.getOperands());
+    return success();
+  }
+};
+
 struct MemRefLoadToLVX : public OpConversionPattern<memref::LoadOp> {
   using OpConversionPattern::OpConversionPattern;
   LogicalResult
@@ -896,6 +911,7 @@ struct MemRefLoadToLVX : public OpConversionPattern<memref::LoadOp> {
       result = rewriter.create<lvx::LwzOp>(op.getLoc(), regTy, *address, zeroOffset);
     else
       result = rewriter.create<lvx::LdOp>(op.getLoc(), regTy, *address, zeroOffset);
+    lvx::copyMemoryTags(op, result.getDefiningOp());
     rewriter.replaceOp(op, result);
     return success();
   }
@@ -917,13 +933,13 @@ struct MemRefStoreToLVX : public OpConversionPattern<memref::StoreOp> {
     auto zeroOffset = rewriter.getI64IntegerAttr(0);
     unsigned bits = getScalarBitWidth(memrefType.getElementType());
     if (bits <= 8)
-      rewriter.replaceOpWithNewOp<lvx::SbOp>(op, adaptor.getValue(), *address, zeroOffset);
+      lvx::copyMemoryTags(op, rewriter.replaceOpWithNewOp<lvx::SbOp>(op, adaptor.getValue(), *address, zeroOffset));
     else if (bits <= 16)
-      rewriter.replaceOpWithNewOp<lvx::ShOp>(op, adaptor.getValue(), *address, zeroOffset);
+      lvx::copyMemoryTags(op, rewriter.replaceOpWithNewOp<lvx::ShOp>(op, adaptor.getValue(), *address, zeroOffset));
     else if (bits <= 32)
-      rewriter.replaceOpWithNewOp<lvx::SwOp>(op, adaptor.getValue(), *address, zeroOffset);
+      lvx::copyMemoryTags(op, rewriter.replaceOpWithNewOp<lvx::SwOp>(op, adaptor.getValue(), *address, zeroOffset));
     else
-      rewriter.replaceOpWithNewOp<lvx::SdOp>(op, adaptor.getValue(), *address, zeroOffset);
+      lvx::copyMemoryTags(op, rewriter.replaceOpWithNewOp<lvx::SdOp>(op, adaptor.getValue(), *address, zeroOffset));
     return success();
   }
 };
@@ -960,9 +976,9 @@ struct VectorLoadToLVX : public OpConversionPattern<vector::LoadOp> {
           op, "unsupported memref layout for address linearization");
     auto zeroOffset = rewriter.getI64IntegerAttr(0);
     if (tupleWidth(tupleTy) == 2)
-      rewriter.replaceOpWithNewOp<lvx::LqOp>(op, tupleTy, *address, zeroOffset);
+      lvx::copyMemoryTags(op, rewriter.replaceOpWithNewOp<lvx::LqOp>(op, tupleTy, *address, zeroOffset));
     else
-      rewriter.replaceOpWithNewOp<lvx::LoOp>(op, tupleTy, *address, zeroOffset);
+      lvx::copyMemoryTags(op, rewriter.replaceOpWithNewOp<lvx::LoOp>(op, tupleTy, *address, zeroOffset));
     return success();
   }
 };
@@ -985,11 +1001,11 @@ struct VectorStoreToLVX : public OpConversionPattern<vector::StoreOp> {
           op, "unsupported memref layout for address linearization");
     auto zeroOffset = rewriter.getI64IntegerAttr(0);
     if (width == 2)
-      rewriter.replaceOpWithNewOp<lvx::SqOp>(op, adaptor.getValueToStore(),
-                                             *address, zeroOffset);
+      lvx::copyMemoryTags(op, rewriter.replaceOpWithNewOp<lvx::SqOp>(
+          op, adaptor.getValueToStore(), *address, zeroOffset));
     else
-      rewriter.replaceOpWithNewOp<lvx::SoOp>(op, adaptor.getValueToStore(),
-                                             *address, zeroOffset);
+      lvx::copyMemoryTags(op, rewriter.replaceOpWithNewOp<lvx::SoOp>(
+          op, adaptor.getValueToStore(), *address, zeroOffset));
     return success();
   }
 };
@@ -1331,6 +1347,7 @@ struct VectorBroadcastToLVX : public OpConversionPattern<vector::BroadcastOp> {
       result = rewriter.create<lvx::LdsoOp>(op.getLoc(), quadTy, *address, zeroOffset);
       break;
     }
+    lvx::copyMemoryTags(load, result.getDefiningOp());
     rewriter.replaceOp(op, result);
     return success();
   }
@@ -2733,6 +2750,7 @@ struct VectorMaskedLoadToLVX
         laneMaskToByteEnables(rewriter, loc, adaptor.getMask(), bytes);
     Value loaded = rewriter.create<lvx::MaskedLoadOp>(
         loc, tupleTy, enables, *address, rewriter.getI64IntegerAttr(0));
+    lvx::copyMemoryTags(op, loaded.getDefiningOp());
     if (isZeroOrPoisonVector(op.getPassThru())) {
       rewriter.replaceOp(op, loaded);
       return success();
@@ -2776,9 +2794,9 @@ struct VectorMaskedStoreToLVX
     Location loc = op.getLoc();
     Value enables =
         laneMaskToByteEnables(rewriter, loc, adaptor.getMask(), bytes);
-    rewriter.replaceOpWithNewOp<lvx::MaskedStoreOp>(
-        op, adaptor.getValueToStore(), enables, *address,
-        rewriter.getI64IntegerAttr(0));
+    lvx::copyMemoryTags(op, rewriter.replaceOpWithNewOp<lvx::MaskedStoreOp>(
+                                op, adaptor.getValueToStore(), enables,
+                                *address, rewriter.getI64IntegerAttr(0)));
     return success();
   }
 };
@@ -4091,6 +4109,7 @@ struct ReturnToLVX : public OpConversionPattern<func::ReturnOp> {
 
 struct ConvertToLVXPass
     : public impl::ConvertToLVXPassBase<ConvertToLVXPass> {
+  using impl::ConvertToLVXPassBase<ConvertToLVXPass>::ConvertToLVXPassBase;
   void runOnOperation() override {
     MLIRContext *ctx = &getContext();
     LVXTypeConverter typeConverter(ctx);
@@ -4118,6 +4137,33 @@ struct ConvertToLVXPass
                         math::CeilOp, math::RoundOp>();
     target.addLegalOp<ModuleOp>();
 
+    // The memory objects, while there are memrefs to trace them on: each
+    // access is tagged with the object it reaches (lvx.object) and the
+    // distinct_objects it passed through (lvx.distinct), which the patterns
+    // copy onto the LVX access and the schedulers read (MemoryObjects.h).
+    getOperation()->walk([&](func::FuncOp func) {
+      llvm::DenseMap<void *, int64_t> ids;
+      func.walk([&](Operation *access) {
+        Value memref;
+        if (auto l = dyn_cast<memref::LoadOp>(access))
+          memref = l.getMemref();
+        else if (auto st = dyn_cast<memref::StoreOp>(access))
+          memref = st.getMemref();
+        else if (auto l = dyn_cast<vector::LoadOp>(access))
+          memref = l.getBase();
+        else if (auto st = dyn_cast<vector::StoreOp>(access))
+          memref = st.getBase();
+        else if (auto l = dyn_cast<vector::MaskedLoadOp>(access))
+          memref = l.getBase();
+        else if (auto st = dyn_cast<vector::MaskedStoreOp>(access))
+          memref = st.getBase();
+        if (memref)
+          lvx::tagAccess(access,
+                         lvx::memoryObjectOf(memref, assumeDistinctMemrefs),
+                         ids);
+      });
+    });
+
     if (failed(applyFullConversion(getOperation(), target,
                                    std::move(patterns))))
       signalPassFailure();
@@ -4130,6 +4176,7 @@ void mlir::populateConvertToLVXPatterns(TypeConverter &typeConverter,
                                         RewritePatternSet &patterns) {
   MLIRContext *ctx = patterns.getContext();
   // clang-format off
+  patterns.add<DistinctObjectsToLVX>(typeConverter, patterns.getContext());
   patterns.add<
     // Integer arithmetic
     AddIToLVX, SubIToLVX, MulIToLVX,

@@ -14,6 +14,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "mlir/Dialect/LVX/Transforms/ModuloScheduling.h"
+#include "mlir/Dialect/LVX/Analysis/MemoryObjects.h"
 
 #include "mlir/Dialect/LVX/Analysis/ParametricLabelCorrecting.h"
 #include "mlir/Dialect/LVX/IR/LVX.h"
@@ -183,6 +184,10 @@ FailureOr<ModuloProblem> ModuloProblem::build(lvx_scf::ForOp loop) {
     for (unsigned b = a + 1; b != p.ops.size(); ++b) {
       bool touches = readsMemory(p.ops[b]) || writesMemory(p.ops[b]);
       if (!touches || (!writesMemory(p.ops[a]) && !writesMemory(p.ops[b])))
+        continue;
+      // Provably disjoint storage (MemoryObjects.h): no dependence at any
+      // distance, within an iteration or across one.
+      if (accessesDisjoint(p.ops[a], p.ops[b]))
         continue;
       arc(a, b, 1, 0, ModuloArcKind::MemIntra);
       if (safelen > 1)

@@ -77,6 +77,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "mlir/Dialect/LVX/Analysis/MemoryObjects.h"
 #include "mlir/Dialect/LVX/IR/LVX.h"
 #include "mlir/Dialect/LVX/IR/LVXLatency.h"
 #include "mlir/Dialect/LVX/IR/LVXTiedOperands.h"
@@ -286,6 +287,7 @@ private:
                                         Value st);
   void dateKernel(lvx_scf::ForOp kernel);
   Operation *cloneUnmasked(OpBuilder &b, Operation *op, IRMapping &map);
+  Operation *cloneUnmaskedAccess(OpBuilder &b, Operation *op, IRMapping &map);
   /// Starts the section after the kernel: only what the kernel carried out of
   /// its last trip, in that trip's window iterations, is readable.
   void afterKernel(lvx_scf::ForOp kernel);
@@ -896,6 +898,13 @@ FailureOr<lvx_scf::ForOp> PipelineBuilder::buildKernel(OpBuilder &b,
 /// governs: `lq`/`lo`, keeping the load's `variant`, or `sq`/`so`.
 Operation *PipelineBuilder::cloneUnmasked(OpBuilder &b, Operation *op,
                                           IRMapping &map) {
+  Operation *plain = cloneUnmaskedAccess(b, op, map);
+  copyMemoryTags(op, plain); // the same access, so the same object
+  return plain;
+}
+
+Operation *PipelineBuilder::cloneUnmaskedAccess(OpBuilder &b, Operation *op,
+                                                IRMapping &map) {
   Location loc = op->getLoc();
   if (auto ml = dyn_cast<MaskedLoadOp>(op)) {
     Value base = map.lookupOrDefault(ml.getBase());
