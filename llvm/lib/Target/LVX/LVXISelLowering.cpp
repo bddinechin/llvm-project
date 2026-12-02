@@ -208,7 +208,17 @@ LVXTargetLowering::LVXTargetLowering(const TargetMachine &TM,
           // it already is for ADD and the rest.
           ISD::CTPOP, ISD::CTLZ, ISD::CTTZ, ISD::CTLZ_ZERO_POISON,
           ISD::CTTZ_ZERO_POISON, ISD::ROTL, ISD::ROTR, ISD::BSWAP,
-          ISD::BITREVERSE})
+          ISD::BITREVERSE,
+          // The conversions between the integer and FP lanes. lvx-2 has the
+          // packed floatdp/floatudp/fixeddp/fixedudp, but the generator emits
+          // no pattern for them, so Legal-by-default left `uitofp <2 x i32> to
+          // <2 x double>' a v2f64 uint_to_fp with nothing to select. It used
+          // to be rescued by accident: the zero-extension of the promoted
+          // lanes was an Expanded vector AND, which scalarized the conversion
+          // along with it, and making AND Legal (below) took that away. The
+          // action is keyed on the integer side's type, which is in this loop
+          // for both directions.
+          ISD::SINT_TO_FP, ISD::UINT_TO_FP, ISD::FP_TO_SINT, ISD::FP_TO_UINT})
       setOperationAction(Op, VT, Expand);
 
     // A lane read at a constant index is a subregister read, selected in
@@ -222,6 +232,18 @@ LVXTargetLowering::LVXTargetLowering(const TargetMachine &TM,
     if (VT.getScalarSizeInBits() < 64)
       setOperationAction(ISD::BUILD_VECTOR, VT, Custom);
   }
+
+  // The bitwise operations are lane-blind, so on a 128-bit vector they are the
+  // quadword andq/iorq/eorq -- on BOTH cores, these being lvx-1 instructions --
+  // whatever the lane shape (the patterns are in LVXInstrInfo.td). Left at the
+  // Expand above they unrolled lane by lane: a v16i8 xor was two eord and some
+  // forty andd/iord putting the bytes back together. And an AND the legalizer
+  // made itself, after that action was consulted -- the zero-extension of a
+  // promoted v4i16 reduction's lanes, in validation's vwiden.c -- reached isel
+  // as a vector and had nothing to select at all. v4i64 keeps the Expand.
+  for (MVT VT : {MVT::v2i64, MVT::v4i32, MVT::v8i16, MVT::v16i8})
+    for (unsigned Op : {ISD::AND, ISD::OR, ISD::XOR})
+      setOperationAction(Op, VT, Legal);
 
   // ...and then the ones this core actually HAS become Legal again. The list
   // is generated per core from the instructions whose Behavior is a lane loop

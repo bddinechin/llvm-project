@@ -296,6 +296,25 @@ def : Pat<(v16i8 (splat_vector splatLaneOnes8)),
 
 // ---- Integer arithmetic and logic, register-register ----------------------
 
+// The bitwise operations on a 128-bit VECTOR. They are lane-blind, so the
+// quadword andq/iorq/eorq are the instruction at every lane shape -- but the
+// generated patterns state them on i128, and a vector AND reaches isel as a
+// vector only when its operands are not both bitcasts of an i128 (the DAG
+// combiner hoists the bitcast when they are, which is why a plain `and <4 x
+// i32>` of two arguments always worked). A promoted v4i16 reduction is what
+// first produced one that is not: a v4i32 `and' with a splat of 0xFFFF, the
+// zero-extension of each promoted lane, from validation's vwiden.c.
+class LVXQuadLogic<SDPatternOperator op, Instruction inst> {
+  SDPatternOperator Op = op; Instruction Inst = inst;
+}
+foreach L = [LVXQuadLogic<and, ANDQ_QWRR0>, LVXQuadLogic<or, IORQ_QWRR0>,
+             LVXQuadLogic<xor, EORQ_QWRR0>] in
+  foreach VT = [v2i64, v4i32, v8i16, v16i8] in
+    def : Pat<(VT (L.Op GPR128V:$rP, GPR128V:$rO)),
+              (COPY_TO_REGCLASS
+                 (L.Inst (COPY_TO_REGCLASS GPR128V:$rP, GPR128),
+                         (COPY_TO_REGCLASS GPR128V:$rO, GPR128)), GPR128V)>;
+
 // add/sub and the bitwise register-register forms are GENERATED from the
 // machine description now -- see LVXInstrPatterns.td.  They were the ones
 // whose operand placement is invisible in the assembly syntax, and the
