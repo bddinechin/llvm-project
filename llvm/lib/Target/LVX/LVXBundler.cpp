@@ -34,11 +34,10 @@
 // LVX_SCHED2_BUNDLE_SIZE (32 bytes = eight syllables), and instructions landing
 // in one clock become one bundle. Two differences, both deliberate:
 //
-//   - There is no post-RA SCHEDULING here yet, only bundling, so this packs
-//     instructions in the order the register allocator left them. Independent
-//     work that a scheduler would have brought together stays apart. Turning
-//     on post-RA scheduling is the next step and wants the latencies BE/GCC's
-//     scheduling.md already has; see the MDS handoff.
+//   - Post-RA scheduling runs before this pass (PostRAScheduler = 1 in the
+//     generated LVXSchedule.td): its ScoreboardHazardRecognizer reads the same
+//     itinerary, so independent work arrives adjacent. The itinerary carries
+//     no latency yet; see lvx-llvm/CLAUDE.md, 'LVXSchedule.td'.
 //   - lvx-gcc also accounts for the GUARD/MASKS/MASKM prefix syllable, which
 //     two ops of one bundle can share. The LLVM back end emits no predicated
 //     or masked instruction (it uses none of the mask predication family), so
@@ -118,7 +117,7 @@ static constexpr unsigned BundleSizeLimit = 72;   // 18 syllables
 //
 // This is a real constraint rather than a formality, and it is NOT shadowed by
 // the slot groups -- which is the part worth knowing, because it very nearly
-// is. Four .Y ALU or LSU ops are 8 IMMX and all four TINY slots at once, so
+// is. Four .Y ALU ops are 8 IMMX and all four TINY slots at once, so
 // TINY binds first on that route (the assembler says "too many ALU
 // instructions in bundle", not anything about IMMX). What gets past TINY is
 // BCU2_X: one extension, no slot, availability 2. So the reachable ceiling is
