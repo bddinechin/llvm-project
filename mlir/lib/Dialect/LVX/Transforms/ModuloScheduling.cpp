@@ -86,7 +86,8 @@ static ResourceVector demandOf(Operation *op) {
   return d;
 }
 
-FailureOr<ModuloProblem> ModuloProblem::build(lvx_scf::ForOp loop) {
+FailureOr<ModuloProblem> ModuloProblem::build(lvx_scf::ForOp loop,
+                                               bool addressAnalysis) {
   ModuloProblem p;
   p.loop = loop;
   DenseMap<Operation *, unsigned> index;
@@ -189,7 +190,7 @@ FailureOr<ModuloProblem> ModuloProblem::build(lvx_scf::ForOp loop) {
   std::optional<int64_t> trip = constantTripCount(loop);
   SmallVector<std::optional<AffineAddress>> address(p.ops.size());
   for (unsigned a = 0; a != p.ops.size(); ++a)
-    if (readsMemory(p.ops[a]) || writesMemory(p.ops[a]))
+    if (addressAnalysis && (readsMemory(p.ops[a]) || writesMemory(p.ops[a])))
       address[a] = accessAddressOf(p.ops[a], loop);
   // A loop-carried memory arc at distance `omega`: absent when the loop never
   // runs that many iterations, dropped (and the ladder told) when too far to
@@ -580,7 +581,7 @@ LogicalResult mlir::lvx::moduloScheduleFunction(lvx_func::FuncOp func,
   for (lvx_scf::ForOp loop : loops) {
     if (loop.getBody()->without_terminator().empty())
       continue;
-    FailureOr<ModuloProblem> p = ModuloProblem::build(loop);
+    FailureOr<ModuloProblem> p = ModuloProblem::build(loop, o.addressAnalysis);
     if (failed(p))
       return failure();
 
@@ -639,6 +640,7 @@ struct LVXModuloSchedulePass
     o.annotatePeriod = annotatePeriod;
     o.fallback = fallback;
     o.keepDates = keepDates;
+    o.addressAnalysis = addressAnalysis;
     o.rcms.solver = rcmsSolver;
     o.rcms.seconds = rcmsSeconds;
     o.rcms.dir = rcmsDir;

@@ -425,6 +425,10 @@ def LVXModuloSchedulePass
            "Also record the period as `lvx.period` on the loop, for tests">,
     Option<"fallback", "fallback", "bool", /*default=*/"true",
            "When rcms finds no schedule, ask dsp">,
+    Option<"addressAnalysis", "address-analysis", "bool", /*default=*/"true",
+           "Exact memory distances from the accesses' affine addresses; "
+           "off, any two accesses the memory-object tags do not separate "
+           "conflict at distance one">,
     Option<"keepDates", "keep-dates", "bool", /*default=*/"true",
            "Have the kernel keep the dates of an engine whose dates fit "
            "the reservation table, through -lvx-schedule; off, they are "

@@ -161,7 +161,10 @@ struct ModuloProblem {
 
   /// Builds the problem for `loop`'s body. Fails, with an error on the loop,
   /// on a dependence circuit of distance zero, which no period satisfies.
-  static FailureOr<ModuloProblem> build(lvx_scf::ForOp loop);
+  /// `addressAnalysis` off keeps the conservative memory arcs between two
+  /// accesses the object tags do not separate (for measurement).
+  static FailureOr<ModuloProblem> build(lvx_scf::ForOp loop,
+                                        bool addressAnalysis = true);
 
   /// Adds the graph to `g`: node 0 a source with a zero arc to every
   /// operation, operation i as node i + 1.
@@ -273,6 +276,8 @@ struct ModuloDriverOptions {
   bool fallback = true;
   /// Mark a schedule whose dates fit the reservation table `lvx.keep_dates`.
   bool keepDates = true;
+  /// Exact memory distances from the addresses (AddressAnalysis.h).
+  bool addressAnalysis = true;
   RCMSOptions rcms;
 };
 

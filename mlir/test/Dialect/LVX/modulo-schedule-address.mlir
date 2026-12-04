@@ -7,11 +7,15 @@
 // ResMII and the induction, 1.
 //
 // RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-modulo-schedule{engine=dsp annotate-period=true}))' | FileCheck %s
+// RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-modulo-schedule{engine=dsp annotate-period=true address-analysis=false}))' | FileCheck %s --check-prefix=OFF
 
 // x[i] += x[i]: the load and the store meet within an iteration only. The
 // intra arc stays; no cross arc exists in either direction.
 // CHECK-LABEL: lvx_func.func @same_element
 // CHECK: lvx.ii = 1 : i64
+// Without the analysis, the conservative distance-one circuit.
+// OFF-LABEL: lvx_func.func @same_element
+// OFF: lvx.ii = 5 : i64
 
 // x[i+3] = f(x[i]): the store reaches the load three iterations on.
 // CHECK-LABEL: lvx_func.func @distance3
