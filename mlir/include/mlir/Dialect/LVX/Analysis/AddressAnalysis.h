@@ -51,12 +51,21 @@ struct AffineAddress {
   int64_t width = 0;
 };
 
-/// The affine form of `address + displacement` in `loop`, touching `width`
-/// bytes, or nothing when the walk cannot trace it or the loop's step is not
-/// a constant.
-std::optional<AffineAddress> affineAddressOf(Value address,
+/// The affine form of `base + index + displacement` in `loop` (`index` may
+/// be null), touching `width` bytes, or nothing when the walk cannot trace it
+/// or the loop's step is not a constant.
+std::optional<AffineAddress> affineAddressOf(Value base, Value index,
                                              int64_t displacement,
                                              int64_t width,
+                                             lvx_scf::ForOp loop);
+
+/// The affine form of what the memory access `op` touches in `loop`: its
+/// address roles and footprint from the generated LVXMemoryAccess.inc, the
+/// masked pseudos through the `lq`/`lo`/`sq`/`so` rows of their width, a
+/// `guarded` op through the one instruction it holds. Nothing when `op` is
+/// not a plain access (a cache-line operation, a fence, an op with no row)
+/// or its address cannot be traced.
+std::optional<AffineAddress> accessAddressOf(Operation *op,
                                              lvx_scf::ForOp loop);
 
 /// Whether `a` and `b` can be compared at all: the same symbols, the same

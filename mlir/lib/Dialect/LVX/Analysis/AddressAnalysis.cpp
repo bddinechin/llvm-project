@@ -9,6 +9,7 @@
 #include "mlir/Dialect/LVX/Analysis/AddressAnalysis.h"
 
 #include "mlir/Dialect/LVX/IR/LVX.h"
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/Support/MathExtras.h"
 
 using namespace mlir;
@@ -123,16 +124,21 @@ static std::optional<Linear> linearize(Value v, lvx_scf::ForOp loop,
 }
 
 std::optional<AffineAddress>
-mlir::lvx::affineAddressOf(Value address, int64_t displacement, int64_t width,
-                           lvx_scf::ForOp loop) {
+mlir::lvx::affineAddressOf(Value base, Value index, int64_t displacement,
+                           int64_t width, lvx_scf::ForOp loop) {
   if (width <= 0)
     return std::nullopt;
   std::optional<int64_t> step = constantOf(loop.getStep());
   if (!step || *step == 0)
     return std::nullopt;
-  std::optional<Linear> l = linearize(address, loop, 0);
+  std::optional<Linear> l = linearize(base, loop, 0);
   if (!l)
     return std::nullopt;
+  if (index) {
+    std::optional<Linear> i = linearize(index, loop, 0);
+    if (!i || !accumulate(*l, *i, 1))
+      return std::nullopt;
+  }
   // iv = lb + step * k: the lower bound joins the invariant part.
   if (l->iv) {
     std::optional<Linear> lb = linearize(loop.getLowerBound(), loop, 0);
@@ -200,4 +206,96 @@ std::optional<int64_t> mlir::lvx::constantTripCount(lvx_scf::ForOp loop) {
   if (*ub <= *lb)
     return 0;
   return llvm::divideCeilSigned(*ub - *lb, *st);
+}
+
+namespace {
+enum class AccessKind { Access, Line, SetWay, Fence };
+enum class OffsetKind { None, Register, Immediate };
+/// One row of LVXMemoryAccess.inc.
+struct AccessRow {
+  int64_t bytes;
+  AccessKind kind;
+  int base;
+  OffsetKind offsetKind;
+  int offsetOperand;
+  StringRef offsetAttr;
+};
+} // namespace
+
+static const AccessRow *rowOf(TypeID id) {
+  static const llvm::DenseMap<TypeID, AccessRow> table = [] {
+    llvm::DenseMap<TypeID, AccessRow> m;
+#define LVX_MEMORY_ACCESS(Op, Reads, Writes, Bytes, Kind, Base, OffK, OffOp,  \
+                          OffAttr, Scale)                                      \
+  static_assert(Scale == 1, "a scaled LVX address: not modelled");             \
+  m[TypeID::get<Op>()] = AccessRow{Bytes,   AccessKind::Kind, Base,           \
+                                   OffsetKind::OffK, OffOp, OffAttr};
+#include "mlir/Dialect/LVX/IR/LVXMemoryAccess.inc"
+    return m;
+  }();
+  auto it = table.find(id);
+  return it == table.end() ? nullptr : &it->second;
+}
+
+/// The footprint of a masked access: the plain access of its width.
+static int64_t maskedBytes(Type t) {
+  const AccessRow *row = isa<QuadType>(t)   ? rowOf(TypeID::get<LoOp>())
+                         : isa<PairType>(t) ? rowOf(TypeID::get<LqOp>())
+                                            : nullptr;
+  return row ? row->bytes : 0;
+}
+
+static std::optional<int64_t> immediateOf(Attribute a) {
+  if (auto i = dyn_cast_or_null<IntegerAttr>(a))
+    return i.getInt();
+  return std::nullopt;
+}
+
+std::optional<AffineAddress> mlir::lvx::accessAddressOf(Operation *op,
+                                                        lvx_scf::ForOp loop) {
+  if (auto guarded = dyn_cast<GuardedOp>(op))
+    op = guarded.guardedOp();
+  if (!op)
+    return std::nullopt;
+  if (auto m = dyn_cast<MaskedLoadOp>(op)) {
+    std::optional<int64_t> off = immediateOf(m.getOffsetAttr());
+    if (!off)
+      return std::nullopt;
+    return affineAddressOf(m.getBase(), Value(), *off,
+                           maskedBytes(m.getResult().getType()), loop);
+  }
+  if (auto m = dyn_cast<MaskedStoreOp>(op)) {
+    std::optional<int64_t> off = immediateOf(m.getOffsetAttr());
+    if (!off)
+      return std::nullopt;
+    return affineAddressOf(m.getBase(), Value(), *off,
+                           maskedBytes(m.getValue().getType()), loop);
+  }
+  std::optional<RegisteredOperationName> name = op->getRegisteredInfo();
+  if (!name)
+    return std::nullopt;
+  const AccessRow *row = rowOf(name->getTypeID());
+  if (!row || row->kind != AccessKind::Access || row->bytes <= 0 ||
+      row->base < 0 || row->base >= (int)op->getNumOperands())
+    return std::nullopt;
+  Value base = op->getOperand(row->base), index;
+  int64_t displacement = 0;
+  switch (row->offsetKind) {
+  case OffsetKind::None:
+    break;
+  case OffsetKind::Register:
+    if (row->offsetOperand < 0 ||
+        row->offsetOperand >= (int)op->getNumOperands())
+      return std::nullopt;
+    index = op->getOperand(row->offsetOperand);
+    break;
+  case OffsetKind::Immediate: {
+    std::optional<int64_t> off = immediateOf(op->getAttr(row->offsetAttr));
+    if (!off)
+      return std::nullopt;
+    displacement = *off;
+    break;
+  }
+  }
+  return affineAddressOf(base, index, displacement, row->bytes, loop);
 }

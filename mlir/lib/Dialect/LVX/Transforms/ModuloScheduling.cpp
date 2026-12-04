@@ -14,6 +14,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "mlir/Dialect/LVX/Transforms/ModuloScheduling.h"
+#include "mlir/Dialect/LVX/Analysis/AddressAnalysis.h"
 #include "mlir/Dialect/LVX/Analysis/MemoryObjects.h"
 
 #include "mlir/Dialect/LVX/Analysis/ParametricLabelCorrecting.h"
@@ -173,14 +174,43 @@ FailureOr<ModuloProblem> ModuloProblem::build(lvx_scf::ForOp loop) {
   //  - a store to its own next iteration, at distance one: a same-statement
   //    output dependence, which vectorization preserves and therefore no
   //    safelen excludes. A one-cycle circuit, which never binds.
+  //
+  // When both addresses are affine in the iteration with the same symbolic
+  // part and stride (AddressAnalysis.h), the distances are exact instead
+  // (lvx-csw/docs/lvx-mlir-memory-aliasing.md §6.2): the intra arc exists
+  // only if the pair meets at distance 0, the forward arc is carried at the
+  // smallest distance >= 1 at which a(i) meets b(i+d) -- no longer implied
+  // once the intra arc is gone -- and the backward one at the larger of
+  // safelen and the smallest d >= 1 at which b(i) meets a(i+d). A distance
+  // the loop's constant trip count never reaches is no dependence at all.
   int64_t safelen = 1;
   if (auto attr = loop->getAttrOfType<IntegerAttr>(kSafelenAttr))
     safelen = std::max<int64_t>(1, attr.getInt());
+  std::optional<int64_t> trip = constantTripCount(loop);
+  SmallVector<std::optional<AffineAddress>> address(p.ops.size());
+  for (unsigned a = 0; a != p.ops.size(); ++a)
+    if (readsMemory(p.ops[a]) || writesMemory(p.ops[a]))
+      address[a] = accessAddressOf(p.ops[a], loop);
+  // A loop-carried memory arc at distance `omega`: absent when the loop never
+  // runs that many iterations, dropped (and the ladder told) when too far to
+  // bind.
+  auto memArc = [&](unsigned src, unsigned dst, int64_t omega) {
+    if (trip && omega >= *trip)
+      return;
+    if (omega <= kMaxMemoryDistance)
+      arc(src, dst, 1, omega, ModuloArcKind::MemCross);
+    else if (!p.droppedSafelen || *p.droppedSafelen > omega)
+      p.droppedSafelen = omega;
+  };
   for (unsigned a = 0; a != p.ops.size(); ++a) {
     if (!readsMemory(p.ops[a]) && !writesMemory(p.ops[a]))
       continue;
-    if (writesMemory(p.ops[a]))
-      arc(a, a, 1, 1, ModuloArcKind::MemCross); // its own next iteration
+    if (writesMemory(p.ops[a])) { // its own next iteration
+      if (!address[a])
+        arc(a, a, 1, 1, ModuloArcKind::MemCross);
+      else if (auto d = collisionDistance(*address[a], *address[a], 1))
+        memArc(a, a, *d);
+    }
     for (unsigned b = a + 1; b != p.ops.size(); ++b) {
       bool touches = readsMemory(p.ops[b]) || writesMemory(p.ops[b]);
       if (!touches || (!writesMemory(p.ops[a]) && !writesMemory(p.ops[b])))
@@ -189,6 +219,16 @@ FailureOr<ModuloProblem> ModuloProblem::build(lvx_scf::ForOp loop) {
       // distance, within an iteration or across one.
       if (accessesDisjoint(p.ops[a], p.ops[b]))
         continue;
+      if (address[a] && address[b] && comparable(*address[a], *address[b])) {
+        const AffineAddress &A = *address[a], &B = *address[b];
+        if (collisionDistance(A, B, 0) == std::optional<int64_t>(0))
+          arc(a, b, 1, 0, ModuloArcKind::MemIntra);
+        if (auto d = collisionDistance(A, B, 1))
+          memArc(a, b, *d);
+        if (auto d = collisionDistance(B, A, 1))
+          memArc(b, a, std::max(safelen, *d));
+        continue;
+      }
       arc(a, b, 1, 0, ModuloArcKind::MemIntra);
       if (safelen > 1)
         arc(a, b, 1, 1, ModuloArcKind::MemCross); // forward, implied
