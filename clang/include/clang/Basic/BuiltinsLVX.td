@@ -475,3 +475,58 @@ def Stsudp : LVXBuiltin<"_Vector<2, unsigned long int>(_Vector<2, unsigned long 
 def Stsudq : LVXBuiltin<"_Vector<4, unsigned long int>(_Vector<4, unsigned long int>, _Vector<4, unsigned long int>)"> {
   let Spellings = ["__builtin_lvx_stsudq"];
 }
+
+//===----------------------------------------------------------------------===//
+// The atomics, as lvx-gcc's lvx-builtins.def spells them: al<w> and as<w>
+// load and store, alclr<w> loads and clears, and the read-modify-writes in
+// their returning (al<op>, aswap) and non-returning (as<op>) forms. The
+// trailing `...' is GCC's optional coherency modifier; only "" -- the Local
+// domain, which is what C11 atomics use too -- is accepted here, the others
+// being diagnosed rather than silently made Local.
+//
+// Not const: they read and write memory. Codegen emits plain atomicrmw /
+// atomic load/store, monotonic, and the back end selects the instruction, so
+// the as<op> form comes from the old value being dead rather than from the
+// builtin's name. The compare-and-swaps (acswap*) are not here yet.
+//===----------------------------------------------------------------------===//
+
+class LVXAtomicBuiltin<string prototype> : TargetBuiltin {
+  let Prototype = prototype;
+  let Attributes = [NoThrow];
+}
+
+foreach W = [["b", "unsigned char", "signed char"],
+             ["h", "unsigned short", "short"],
+             ["w", "unsigned int", "int"],
+             ["d", "unsigned long int", "long int"]] in {
+  def Al # W[0] : LVXAtomicBuiltin<W[1] # "(void const volatile*, ...)"> {
+    let Spellings = ["__builtin_lvx_al" # W[0]];
+  }
+  def As # W[0] : LVXAtomicBuiltin<"void(" # W[1] # ", void volatile*, ...)"> {
+    let Spellings = ["__builtin_lvx_as" # W[0]];
+  }
+  def Alclr # W[0] : LVXAtomicBuiltin<W[1] # "(void volatile*, ...)"> {
+    let Spellings = ["__builtin_lvx_alclr" # W[0]];
+  }
+  foreach Op = ["add", "swap", "minu", "maxu", "dus"] in
+    def Al # Op # W[0]
+        : LVXAtomicBuiltin<W[1] # "(void volatile*, " # W[1] # ", ...)"> {
+      let Spellings = [!if(!eq(Op, "swap"), "__builtin_lvx_aswap" # W[0],
+                           "__builtin_lvx_al" # Op # W[0])];
+    }
+  foreach Op = ["min", "max"] in
+    def Al # Op # W[0]
+        : LVXAtomicBuiltin<W[2] # "(void volatile*, " # W[2] # ", ...)"> {
+      let Spellings = ["__builtin_lvx_al" # Op # W[0]];
+    }
+  foreach Op = ["add", "and", "ior", "eor", "minu", "maxu", "dus"] in
+    def As # Op # W[0]
+        : LVXAtomicBuiltin<"void(" # W[1] # ", void volatile*, ...)"> {
+      let Spellings = ["__builtin_lvx_as" # Op # W[0]];
+    }
+  foreach Op = ["min", "max"] in
+    def As # Op # W[0]
+        : LVXAtomicBuiltin<"void(" # W[2] # ", void volatile*, ...)"> {
+      let Spellings = ["__builtin_lvx_as" # Op # W[0]];
+    }
+}

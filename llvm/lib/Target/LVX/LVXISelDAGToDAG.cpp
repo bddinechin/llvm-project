@@ -470,6 +470,54 @@ void LVXDAGToDAGISel::PreprocessISelDAG() {
     CurDAG->RemoveDeadNodes();
 }
 
+// The as<op> instruction for an atomic read-modify-write node, or 0. Indexed
+// by access width: byte, half word, word, double word.
+static unsigned getAtomicNoFetchOpcode(unsigned ISDOpc, unsigned Bytes) {
+  int W = Bytes == 1 ? 0 : Bytes == 2 ? 1 : Bytes == 4 ? 2 : Bytes == 8 ? 3 : -1;
+  if (W < 0)
+    return 0;
+#define LVX_AS4(OP, FMT)                                                       \
+  {LVX::OP##B_##FMT, LVX::OP##H_##FMT, LVX::OP##W_##FMT, LVX::OP##D_##FMT}
+  static const unsigned Add[4] = LVX_AS4(ASADD, ASADDSB);
+  static const unsigned And[4] = LVX_AS4(ASAND, ASANDSB);
+  static const unsigned Ior[4] = LVX_AS4(ASIOR, ASIORSB);
+  static const unsigned Eor[4] = LVX_AS4(ASEOR, ASEORSB);
+  static const unsigned Min[4] = LVX_AS4(ASMIN, ASMINSB);
+  static const unsigned Max[4] = LVX_AS4(ASMAX, ASMAXSB);
+  static const unsigned MinU[4] = LVX_AS4(ASMINU, ASMINUSB);
+  static const unsigned MaxU[4] = LVX_AS4(ASMAXU, ASMAXUSB);
+  static const unsigned Dus[4] = LVX_AS4(ASDUS, ASDUSSB);
+#undef LVX_AS4
+  switch (ISDOpc) {
+  case ISD::ATOMIC_LOAD_ADD:      return Add[W];
+  case ISD::ATOMIC_LOAD_AND:      return And[W];
+  case ISD::ATOMIC_LOAD_OR:       return Ior[W];
+  case ISD::ATOMIC_LOAD_XOR:      return Eor[W];
+  case ISD::ATOMIC_LOAD_MIN:      return Min[W];
+  case ISD::ATOMIC_LOAD_MAX:      return Max[W];
+  case ISD::ATOMIC_LOAD_UMIN:     return MinU[W];
+  case ISD::ATOMIC_LOAD_UMAX:     return MaxU[W];
+  case ISD::ATOMIC_LOAD_USUB_SAT: return Dus[W];
+  default:                        return 0;
+  }
+}
+
+bool LVXDAGToDAGISel::selectAtomicNoFetch(AtomicSDNode *A) {
+  unsigned Opc = getAtomicNoFetchOpcode(A->getOpcode(),
+                                        A->getMemoryVT().getStoreSize());
+  if (!Opc)
+    return false;
+  SDLoc DL(A);
+  // (rZ address, rT value, coherency 0 = Local), then the chain.
+  SDValue Ops[] = {A->getBasePtr(), A->getVal(),
+                   CurDAG->getTargetConstant(0, DL, MVT::i32), A->getChain()};
+  MachineSDNode *New = CurDAG->getMachineNode(Opc, DL, MVT::Other, Ops);
+  CurDAG->setNodeMemRefs(New, {A->getMemOperand()});
+  ReplaceUses(SDValue(A, 1), SDValue(New, 0));
+  CurDAG->RemoveDeadNode(A);
+  return true;
+}
+
 void LVXDAGToDAGISel::Select(SDNode *N) {
   SDLoc DL(N);
 
@@ -479,6 +527,16 @@ void LVXDAGToDAGISel::Select(SDNode *N) {
     N->setNodeId(-1);
     return;
   }
+
+  // An atomic read-modify-write whose old value nobody reads is the as<op>
+  // form, which writes no register -- freeing the value register and the
+  // dependency on it. C has no syntax for it (an unused __atomic_fetch_add is
+  // still a fetch), so this is where the as* builtins and every discarded
+  // fetch get it. Sub has no as* form short of a negation, and swap's as*
+  // spelling returns the old value anyway.
+  if (auto *A = dyn_cast<AtomicSDNode>(N);
+      A && !N->hasAnyUseOfValue(0) && selectAtomicNoFetch(A))
+    return;
 
   // ISD::BR_CC → cb (against zero) or ccb (register against register).
   // Operands are (Chain, CondCode, LHS, RHS, Dest).

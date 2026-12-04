@@ -1102,6 +1102,125 @@ def : Pat<(f64 (fpextend f16:$rZ)),
 def : Pat<(f16 (fpround f64:$rZ)),
           (FNARROWWH_FHWR (FNARROWDW_FWWR f64:$rZ, 7), 7)>;
 
+//===----------------------------------------------------------------------===//
+// Atomics
+//
+// Every access here is MONOTONIC: shouldInsertFencesForAtomic puts the
+// ordering in fences around it, mapped as lvx-gcc's lvx_emit_pre_barrier and
+// lvx_emit_post_barrier map them -- acquire is fence.r, release fence.w, and
+// the two-sided orderings the full fence.
+//
+// The coherency modifier is always 0, the Local domain, for the reason
+// lvx-gcc's atomic.md gives: C11 atomicity is over the threads of one
+// program, which share the local domain, and .g/.s describe hardware the
+// language cannot see.
+//
+// al<op> returns the old value in its value register (tied, $rTsrc = $rT),
+// zero-extended from the access width -- hence getExtendForAtomicOps. The
+// min/max operations compare AT THE ACCESS WIDTH, so a byte almin orders
+// signed bytes, which is what atomicrmw min on an i8 means.
+//===----------------------------------------------------------------------===//
+
+def : Pat<(atomic_fence (i64 4), (timm)), (FENCE_FENCE 2)>; // acquire: .r
+def : Pat<(atomic_fence (i64 5), (timm)), (FENCE_FENCE 1)>; // release: .w
+def : Pat<(atomic_fence (i64 6), (timm)), (FENCE_FENCE 0)>; // acq_rel
+def : Pat<(atomic_fence (i64 7), (timm)), (FENCE_FENCE 0)>; // seq_cst
+
+// atomicrmw usub_sat has an ISD node but no per-width fragments upstream.
+// It is exactly aldus, `old >= v ? old - v : 0'.
+foreach VT = [i8, i16, i32, i64] in
+  def atomic_load_usub_sat_#VT : PatFrag<(ops node:$ptr, node:$val),
+                                         (atomic_load_usub_sat node:$ptr, node:$val)> {
+    let IsAtomic = true;
+    let MemoryVT = VT;
+  }
+
+class LVXAtomicWidth<ValueType vt, string s, int nbits, list<string> loads> {
+  ValueType VT = vt;         // the memory type
+  string S = s;              // the mnemonic's width letter
+  int Bits = nbits;
+  list<string> Loads = loads; // the atomic_load fragments al<S> implements
+}
+defvar LVXAtomicWidths = [
+  LVXAtomicWidth<i8,  "B", 8,  ["atomic_load_zext_8",  "atomic_load_aext_8"]>,
+  LVXAtomicWidth<i16, "H", 16, ["atomic_load_zext_16", "atomic_load_aext_16"]>,
+  LVXAtomicWidth<i32, "W", 32, ["atomic_load_zext_32", "atomic_load_aext_32"]>,
+  LVXAtomicWidth<i64, "D", 64, ["atomic_load_nonext_64"]>];
+
+// Each instruction in its [rZ] form and its .O twin, off[rZ] with a 27-bit
+// signed offset.
+foreach W = LVXAtomicWidths in {
+  foreach Op = [["atomic_load_add",      "ALADD",  "ALADDSB"],
+                ["atomic_load_and",      "ALAND",  "ALANDSB"],
+                ["atomic_load_or",       "ALIOR",  "ALIORSB"],
+                ["atomic_load_xor",      "ALEOR",  "ALEORSB"],
+                ["atomic_load_min",      "ALMIN",  "ALMINSB"],
+                ["atomic_load_max",      "ALMAX",  "ALMAXSB"],
+                ["atomic_load_umin",     "ALMINU", "ALMINUSB"],
+                ["atomic_load_umax",     "ALMAXU", "ALMAXUSB"],
+                ["atomic_load_usub_sat", "ALDUS",  "ALDUSSB"],
+                // aswap returns the old value, despite the `as' prefix.
+                ["atomic_swap",          "ASWAP",  "ASWAPSB"]] in {
+    defvar F = !cast<PatFrag>(Op[0] # "_" # W.VT);
+    defvar I = !cast<Instruction>(Op[1] # W.S # "_" # Op[2]);
+    defvar IO = !cast<Instruction>(Op[1] # W.S # "_" # Op[2] # "_O");
+    def : Pat<(i64 (F GPR:$p, GPR:$v)), (I GPR:$p, GPR:$v, 0)>;
+    def : Pat<(i64 (F (add GPR:$p, simm27imm:$o), GPR:$v)),
+              (IO GPR:$p, GPR:$v, 0, imm:$o)>;
+  }
+
+  // There is no atomic subtract: add the negation, as lvx-gcc does.
+  defvar SubF = !cast<PatFrag>("atomic_load_sub_" # W.VT);
+  defvar AddI = !cast<Instruction>("ALADD" # W.S # "_ALADDSB");
+  defvar AddIO = !cast<Instruction>("ALADD" # W.S # "_ALADDSB_O");
+  def : Pat<(i64 (SubF GPR:$p, GPR:$v)), (AddI GPR:$p, (NEGD_DBWR GPR:$v), 0)>;
+  def : Pat<(i64 (SubF (add GPR:$p, simm27imm:$o), GPR:$v)),
+            (AddIO GPR:$p, (NEGD_DBWR GPR:$v), 0, imm:$o)>;
+
+  // Load and store.
+  defvar LdI = !cast<Instruction>("AL" # W.S # "_ALSB");
+  defvar LdIO = !cast<Instruction>("AL" # W.S # "_ALSB_O");
+  foreach L = W.Loads in {
+    defvar LdF = !cast<PatFrag>(L);
+    def : Pat<(i64 (LdF GPR:$p)), (LdI GPR:$p, 0)>;
+    def : Pat<(i64 (LdF (add GPR:$p, simm27imm:$o))), (LdIO GPR:$p, 0, imm:$o)>;
+  }
+  defvar StF = !cast<PatFrag>("atomic_store_" # W.Bits);
+  defvar StI = !cast<Instruction>("AS" # W.S # "_ASSB");
+  defvar StIO = !cast<Instruction>("AS" # W.S # "_ASSB_O");
+  def : Pat<(StF (i64 GPR:$v), GPR:$p), (StI GPR:$p, GPR:$v, 0)>;
+  def : Pat<(StF (i64 GPR:$v), (add GPR:$p, simm27imm:$o)),
+            (StIO GPR:$p, GPR:$v, 0, imm:$o)>;
+
+  // Compare-and-swap, the VALUED flavour (boolcas 0, `.v'): the result is the
+  // memory's previous contents, so it cannot fail spuriously and weak and
+  // strong are one instruction. The pair it reads holds the new value in its
+  // LOW register and the expected one in its HIGH register -- MEM_atomic_cas
+  // takes `update' before `expected' -- and sub_hi is the low register.
+  defvar CasF = !cast<PatFrag>("atomic_cmp_swap_" # W.VT);
+  defvar CasI = !cast<Instruction>("ACSWAP" # W.S # "_ACSWAPSB");
+  defvar CasIO = !cast<Instruction>("ACSWAP" # W.S # "_ACSWAPSB_O");
+  def : Pat<(i64 (CasF GPR:$p, GPR:$cmp, GPR:$new)),
+            (CasI GPR:$p, (REG_SEQUENCE GPR128, GPR:$new, sub_hi,
+                                                GPR:$cmp, sub_lo), 0, 0)>;
+  def : Pat<(i64 (CasF (add GPR:$p, simm27imm:$o), GPR:$cmp, GPR:$new)),
+            (CasIO GPR:$p, (REG_SEQUENCE GPR128, GPR:$new, sub_hi,
+                                                 GPR:$cmp, sub_lo), 0, 0, imm:$o)>;
+}
+
+// 128 bits: acswapq reads a quad, the new value in its low pair.
+def atomic_cmp_swap_i128 : PatFrag<(ops node:$ptr, node:$cmp, node:$new),
+                                   (atomic_cmp_swap node:$ptr, node:$cmp, node:$new)> {
+  let IsAtomic = true;
+  let MemoryVT = i128;
+}
+def : Pat<(i128 (atomic_cmp_swap_i128 GPR:$p, GPR128:$cmp, GPR128:$new)),
+          (ACSWAPQ_ACSWAPQB GPR:$p, (REG_SEQUENCE GPR256, GPR128:$new, sub_pair_hi,
+                                                          GPR128:$cmp, sub_pair_lo), 0, 0)>;
+def : Pat<(i128 (atomic_cmp_swap_i128 (add GPR:$p, simm27imm:$o), GPR128:$cmp, GPR128:$new)),
+          (ACSWAPQ_ACSWAPQB_O GPR:$p, (REG_SEQUENCE GPR256, GPR128:$new, sub_pair_hi,
+                                                            GPR128:$cmp, sub_pair_lo), 0, 0, imm:$o)>;
+
 // Patterns generated from the machine description (BE/LLVM llvm-patterns.pl).
 include "LVXInstrPatterns.td"
 

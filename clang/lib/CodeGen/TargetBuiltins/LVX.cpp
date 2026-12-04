@@ -12,6 +12,7 @@
 
 #include "CodeGenFunction.h"
 #include "clang/Basic/TargetBuiltins.h"
+#include "llvm/ADT/StringSwitch.h"
 #include "llvm/IR/IntrinsicInst.h"
 // Intrinsic::lvx_* lives in this generated header, not in Intrinsics.h: the
 // per-target enums are split out by -intrinsic-prefix. Every other target's
@@ -21,6 +22,108 @@
 using namespace clang;
 using namespace CodeGen;
 using namespace llvm;
+
+// Returns null when BUILTINID is not one of the atomics.
+Value *CodeGenFunction::EmitLVXAtomicBuiltin(unsigned BuiltinID,
+                                             const CallExpr *E) {
+  std::string Full = getContext().BuiltinInfo.getName(BuiltinID);
+  StringRef Name(Full);
+  if (!Name.consume_front("__builtin_lvx_") || Name.size() < 3)
+    return nullptr;
+  unsigned Bytes;
+  switch (Name.back()) {
+  case 'b': Bytes = 1; break;
+  case 'h': Bytes = 2; break;
+  case 'w': Bytes = 4; break;
+  case 'd': Bytes = 8; break;
+  default: return nullptr;
+  }
+  StringRef Stem = Name.drop_back();
+
+  enum Kind { Load, Store, RMW } K;
+  bool Returns = true;
+  AtomicRMWInst::BinOp Op = AtomicRMWInst::BAD_BINOP;
+  if (Stem == "al")
+    K = Load;
+  else if (Stem == "as")
+    K = Store;
+  else if (Stem == "alclr")
+    K = RMW, Op = AtomicRMWInst::Xchg;
+  else if (Stem == "aswap")
+    K = RMW, Op = AtomicRMWInst::Xchg;
+  else {
+    K = RMW;
+    if (Stem.consume_front("al"))
+      Returns = true;
+    else if (Stem.consume_front("as"))
+      Returns = false;
+    else
+      return nullptr;
+    Op = StringSwitch<AtomicRMWInst::BinOp>(Stem)
+             .Case("add", AtomicRMWInst::Add)
+             .Case("and", AtomicRMWInst::And)
+             .Case("ior", AtomicRMWInst::Or)
+             .Case("eor", AtomicRMWInst::Xor)
+             .Case("min", AtomicRMWInst::Min)
+             .Case("max", AtomicRMWInst::Max)
+             .Case("minu", AtomicRMWInst::UMin)
+             .Case("maxu", AtomicRMWInst::UMax)
+             .Case("dus", AtomicRMWInst::USubSat)
+             .Default(AtomicRMWInst::BAD_BINOP);
+    if (Op == AtomicRMWInst::BAD_BINOP)
+      return nullptr;
+  }
+  // Something else that merely looks like one (the vector builtins end in
+  // other letters, but say so rather than rely on it).
+  bool IsClr = Name.starts_with("alclr");
+  unsigned PtrArg = K == Store || (K == RMW && !Returns) ? 1 : 0;
+  unsigned FixedArgs = K == Load || IsClr ? 1 : 2;
+  if (E->getNumArgs() < FixedArgs)
+    return nullptr;
+
+  // GCC's optional coherency modifier. Only the Local domain, "", is what an
+  // atomicrmw means; a wider one has to be diagnosed, not quietly narrowed.
+  if (E->getNumArgs() > FixedArgs) {
+    const auto *SL = dyn_cast<StringLiteral>(
+        E->getArg(FixedArgs)->IgnoreParenCasts());
+    if (E->getNumArgs() > FixedArgs + 1 || !SL || !SL->getString().empty()) {
+      CGM.ErrorUnsupported(E, "LVX atomic builtin with a coherency domain "
+                              "other than \"\" (Local)");
+      return llvm::PoisonValue::get(ConvertType(E->getType()));
+    }
+  }
+
+  llvm::IntegerType *IntTy = Builder.getIntNTy(Bytes * 8);
+  Address Ptr(EmitScalarExpr(E->getArg(PtrArg)), IntTy,
+              CharUnits::fromQuantity(Bytes));
+  auto Narrow = [&](unsigned ArgNo) {
+    return Builder.CreateIntCast(EmitScalarExpr(E->getArg(ArgNo)), IntTy,
+                                 /*isSigned=*/false);
+  };
+
+  switch (K) {
+  case Load: {
+    llvm::LoadInst *L = Builder.CreateLoad(Ptr, /*IsVolatile=*/true);
+    L->setAtomic(AtomicOrdering::Monotonic);
+    return L;
+  }
+  case Store: {
+    llvm::StoreInst *S = Builder.CreateStore(Narrow(0), Ptr,
+                                             /*IsVolatile=*/true);
+    S->setAtomic(AtomicOrdering::Monotonic);
+    return S;
+  }
+  case RMW: {
+    Value *Val = IsClr ? llvm::ConstantInt::get(IntTy, 0)
+                       : Narrow(Returns ? 1 : 0);
+    llvm::AtomicRMWInst *R =
+        Builder.CreateAtomicRMW(Op, Ptr, Val, AtomicOrdering::Monotonic);
+    R->setVolatile(true);
+    return R;
+  }
+  }
+  llvm_unreachable("covered switch");
+}
 
 Value *CodeGenFunction::EmitLVXBuiltinExpr(unsigned BuiltinID,
                                            const CallExpr *E) {
@@ -36,6 +139,11 @@ Value *CodeGenFunction::EmitLVXBuiltinExpr(unsigned BuiltinID,
     auto [A, B] = Args();
     return Builder.CreateBinaryIntrinsic(ID, A, B);
   };
+
+  // The atomics (see BuiltinsLVX.td). Recognised by name, since the name is
+  // the instruction: al<w>/as<w>, alclr<w>, aswap<w>, al<op><w>, as<op><w>.
+  if (Value *V = EmitLVXAtomicBuiltin(BuiltinID, E))
+    return V;
 
   // TAILD's lane count. It is an instruction modifier, so it has to be a
   // literal, and lvx-gcc spells it as the assembly suffix does -- ".v16" --

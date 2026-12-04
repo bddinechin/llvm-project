@@ -106,6 +106,22 @@ public:
                                          CallingConv::ID CC,
                                          EVT VT) const override;
 
+  // Atomics: see the constructor.
+  bool shouldInsertFencesForAtomic(const Instruction *I) const override {
+    return true;
+  }
+  ISD::NodeType getExtendForAtomicOps() const override {
+    return ISD::ZERO_EXTEND;
+  }
+  ISD::NodeType getExtendForAtomicCmpSwapArg() const override {
+    return ISD::ZERO_EXTEND;
+  }
+  AtomicExpansionKind
+  shouldExpandAtomicRMWInIR(const AtomicRMWInst *AI) const override;
+  AtomicExpansionKind shouldExpandAtomicLoadInIR(LoadInst *LI) const override;
+  AtomicExpansionKind
+  shouldExpandAtomicStoreInIR(StoreInst *SI) const override;
+
 private:
   SDValue lowerCopySign(SDValue Op, SelectionDAG &DAG) const;
   SDValue lowerBuildVectorPacked(SDValue Op, SelectionDAG &DAG) const;

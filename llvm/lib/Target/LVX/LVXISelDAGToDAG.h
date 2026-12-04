@@ -36,6 +36,7 @@ public:
       : SelectionDAGISel(TM, OptLevel) {}
 
   void Select(SDNode *N) override;
+  bool selectAtomicNoFetch(AtomicSDNode *A);
   void PreprocessISelDAG() override;
   bool SelectInlineAsmMemoryOperand(const SDValue &Op,
                                     InlineAsm::ConstraintCode ConstraintID,

@@ -13,6 +13,7 @@
 #include "LVXISelDAGToDAG.h"
 #include "TargetInfo/LVXTargetInfo.h"
 #include "llvm/CodeGen/TargetLoweringObjectFileImpl.h"
+#include "llvm/CodeGen/Passes.h"
 #include "llvm/CodeGen/TargetPassConfig.h"
 #include "llvm/MC/TargetRegistry.h"
 
@@ -58,6 +59,15 @@ public:
 
   LVXTargetMachine &getLVXTargetMachine() const {
     return getTM<LVXTargetMachine>();
+  }
+
+  // AtomicExpand turns what the ISA has no instruction for -- nand, the
+  // wrapping increments, FP read-modify-writes, anything at 128 bits but the
+  // compare-and-swap -- into acswap loops, and puts the fences around every
+  // atomic (shouldInsertFencesForAtomic).
+  void addIRPasses() override {
+    addPass(createAtomicExpandLegacyPass());
+    TargetPassConfig::addIRPasses();
   }
 
   bool addInstSelector() override {

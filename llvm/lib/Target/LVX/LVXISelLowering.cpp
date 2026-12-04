@@ -636,8 +636,57 @@ LVXTargetLowering::LVXTargetLowering(const TargetMachine &TM,
   for (MVT VT : {MVT::f16, MVT::f32, MVT::f64})
     setOperationAction(ISD::FCOPYSIGN, VT, Custom);
 
+  // Atomics. The ISA has the read-modify-writes natively at every width from
+  // a byte to a double word -- al<op> returns the old value, ZERO-extended --
+  // and a valued compare-and-swap (acswap*.v) up to 128 bits, so nothing
+  // narrower than a byte needs the masked word-CAS emulation and a 16-byte
+  // compare-exchange is lock-free. Ordering is carried by fences around a
+  // monotonic access (shouldInsertFencesForAtomic), exactly as lvx-gcc's
+  // lvx_emit_pre_barrier/lvx_emit_post_barrier place them.
+  setMaxAtomicSizeInBitsSupported(128);
+  setMinCmpXchgSizeInBits(8);
+
   setMinFunctionAlignment(Align(4));
   setPrefFunctionAlignment(Align(4));
+}
+
+TargetLowering::AtomicExpansionKind
+LVXTargetLowering::shouldExpandAtomicRMWInIR(const AtomicRMWInst *AI) const {
+  // Wider than a double word: only acswapq exists at 128 bits.
+  if (AI->getType()->getPrimitiveSizeInBits() > 64 ||
+      AI->getType()->isFloatingPointTy())
+    return AtomicExpansionKind::CmpXChg;
+  switch (AI->getOperation()) {
+  case AtomicRMWInst::Xchg:     // aswap*
+  case AtomicRMWInst::Add:      // aladd*
+  case AtomicRMWInst::Sub:      // aladd* of the negation
+  case AtomicRMWInst::And:      // aland*
+  case AtomicRMWInst::Or:       // alior*
+  case AtomicRMWInst::Xor:      // aleor*
+  case AtomicRMWInst::Min:      // almin*
+  case AtomicRMWInst::Max:      // almax*
+  case AtomicRMWInst::UMin:     // alminu*
+  case AtomicRMWInst::UMax:     // almaxu*
+  case AtomicRMWInst::USubSat:  // aldus*, `old >= v ? old - v : 0'
+    return AtomicExpansionKind::None;
+  default:                      // nand, the wrapping inc/dec, usub_cond, FP
+    return AtomicExpansionKind::CmpXChg;
+  }
+}
+
+TargetLowering::AtomicExpansionKind
+LVXTargetLowering::shouldExpandAtomicLoadInIR(LoadInst *LI) const {
+  // No 128-bit atomic load: a compare-and-swap of the value with itself.
+  return LI->getType()->getPrimitiveSizeInBits() > 64
+             ? AtomicExpansionKind::CmpXChg
+             : AtomicExpansionKind::None;
+}
+
+TargetLowering::AtomicExpansionKind
+LVXTargetLowering::shouldExpandAtomicStoreInIR(StoreInst *SI) const {
+  return SI->getValueOperand()->getType()->getPrimitiveSizeInBits() > 64
+             ? AtomicExpansionKind::Expand
+             : AtomicExpansionKind::None;
 }
 
 // The type a SETCC produces. The base class has no answer for a vector --
