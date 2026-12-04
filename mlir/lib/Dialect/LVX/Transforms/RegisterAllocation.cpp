@@ -32,6 +32,7 @@
 #include <array>
 
 #include "mlir/Dialect/LVX/Analysis/LiveIntervals.h"
+#include "mlir/Dialect/LVX/Analysis/MemoryObjects.h"
 #include "mlir/Dialect/LVXFunc/IR/LVXFunc.h"
 #include "mlir/Dialect/LVXSCF/IR/LVXSCF.h"
 #include "mlir/IR/Builders.h"
@@ -1722,6 +1723,10 @@ LogicalResult allocateRegisters(lvx_func::FuncOp func, unsigned maxRegisters,
                                             calleeSaved, func.getContext());
       if (failed(rewriteSpills(func.getContext(), items, spBase)))
         return failure();
+      // Every access to the frame is one of the above, through `spBase`,
+      // and no address of a slot escapes: the frame is its own object, and
+      // the schedulers may say so (MemoryObjects.h).
+      tagFrameAccesses(spBase);
     }
   return success();
 }

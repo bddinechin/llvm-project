@@ -303,3 +303,18 @@ mlir::lvx::accessAddressOf(Operation *op, const AddressContext &loop) {
   }
   return affineAddressOf(base, index, displacement, row->bytes, loop);
 }
+
+Value mlir::lvx::baseOf(Operation *op) {
+  if (auto m = dyn_cast<MaskedLoadOp>(op))
+    return m.getBase();
+  if (auto m = dyn_cast<MaskedStoreOp>(op))
+    return m.getBase();
+  std::optional<RegisteredOperationName> name = op->getRegisteredInfo();
+  if (!name)
+    return Value();
+  const AccessRow *row = rowOf(name->getTypeID());
+  if (!row || row->kind != AccessKind::Access || row->base < 0 ||
+      row->base >= (int)op->getNumOperands())
+    return Value();
+  return op->getOperand(row->base);
+}

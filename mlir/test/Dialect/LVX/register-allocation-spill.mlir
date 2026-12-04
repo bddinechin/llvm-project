@@ -13,11 +13,11 @@
 // CHECK-NEXT: %1 = lvx.li 32 : i64 : !lvx.reg<r61>
 // CHECK-NEXT: %2 = lvx.sbfd %0, %1 : (!lvx.reg<r12>, !lvx.reg<r61>) -> !lvx.reg<r12>
 // CHECK-NEXT: %3 = lvx.mv %arg0 : (!lvx.reg<r0>) -> !lvx.reg<r61>
-// CHECK-NEXT: lvx.sd %3, %2, 0 : i64 : (!lvx.reg<r61>, !lvx.reg<r12>)
+// CHECK-NEXT: lvx.sd %3, %2, 0 : i64 {lvx.frame} : (!lvx.reg<r61>, !lvx.reg<r12>)
 // CHECK-NEXT: %4 = lvx.mv %arg1 : (!lvx.reg<r1>) -> !lvx.reg<r0>
-// CHECK-NEXT: %5 = lvx.ld %2, 0 : i64 : (!lvx.reg<r12>) -> !lvx.reg<r61>
+// CHECK-NEXT: %5 = lvx.ld %2, 0 : i64 {lvx.frame} : (!lvx.reg<r12>) -> !lvx.reg<r61>
 // CHECK-NEXT: %6 = lvx.addd %5, %4 : (!lvx.reg<r61>, !lvx.reg<r0>) -> !lvx.reg<r0>
-// CHECK-NEXT: %7 = lvx.ld %2, 0 : i64 : (!lvx.reg<r12>) -> !lvx.reg<r61>
+// CHECK-NEXT: %7 = lvx.ld %2, 0 : i64 {lvx.frame} : (!lvx.reg<r12>) -> !lvx.reg<r61>
 // CHECK-NEXT: %8 = lvx.muld %6, %7 : (!lvx.reg<r0>, !lvx.reg<r61>) -> !lvx.reg<r0>
 // CHECK-NEXT: %9 = lvx.li 32 : i64 : !lvx.reg<r61>
 // CHECK-NEXT: %10 = lvx.addd %2, %9 : (!lvx.reg<r12>, !lvx.reg<r61>) -> !lvx.reg<r12>
@@ -44,15 +44,15 @@ lvx_func.func @straight(%a: !lvx.reg<r0>, %b: !lvx.reg<r1>) -> !lvx.reg<r0> {
 // CHECK-NEXT: %1 = lvx.li 32 : i64 : !lvx.reg<r61>
 // CHECK-NEXT: %2 = lvx.sbfd %0, %1 : (!lvx.reg<r12>, !lvx.reg<r61>) -> !lvx.reg<r12>
 // CHECK-NEXT: %3 = lvx.mv %arg1 : (!lvx.reg<r1>) -> !lvx.reg<r61>
-// CHECK-NEXT: lvx.sd %3, %2, 0 : i64 : (!lvx.reg<r61>, !lvx.reg<r12>)
+// CHECK-NEXT: lvx.sd %3, %2, 0 : i64 {lvx.frame} : (!lvx.reg<r61>, !lvx.reg<r12>)
 // CHECK-NEXT: %4 = lvx.addd %arg0, %arg0 : (!lvx.reg<r0>, !lvx.reg<r0>) -> !lvx.reg<r61>
-// CHECK-NEXT: lvx.sd %4, %2, 8 : i64 : (!lvx.reg<r61>, !lvx.reg<r12>)
-// CHECK-NEXT: %5 = lvx.ld %2, 8 : i64 : (!lvx.reg<r12>) -> !lvx.reg<r61>
+// CHECK-NEXT: lvx.sd %4, %2, 8 : i64 {lvx.frame} : (!lvx.reg<r61>, !lvx.reg<r12>)
+// CHECK-NEXT: %5 = lvx.ld %2, 8 : i64 {lvx.frame} : (!lvx.reg<r12>) -> !lvx.reg<r61>
 // CHECK-NEXT: %6 = lvx.muld %arg0, %5 : (!lvx.reg<r0>, !lvx.reg<r61>) -> !lvx.reg<r0>
-// CHECK-NEXT: %7 = lvx.ld %2, 0 : i64 : (!lvx.reg<r12>) -> !lvx.reg<r61>
+// CHECK-NEXT: %7 = lvx.ld %2, 0 : i64 {lvx.frame} : (!lvx.reg<r12>) -> !lvx.reg<r61>
 // CHECK-NEXT: lvx_cf.cond_br wnez %7 : !lvx.reg<r61>, ^bb1, ^bb2
 // CHECK-NEXT: ^bb1:  // pred: ^bb0
-// CHECK-NEXT: %8 = lvx.ld %2, 8 : i64 : (!lvx.reg<r12>) -> !lvx.reg<r61>
+// CHECK-NEXT: %8 = lvx.ld %2, 8 : i64 {lvx.frame} : (!lvx.reg<r12>) -> !lvx.reg<r61>
 // CHECK-NEXT: %9 = lvx.mv %8 : (!lvx.reg<r61>) -> !lvx.reg<r0>
 // CHECK-NEXT: %10 = lvx.li 32 : i64 : !lvx.reg<r61>
 // CHECK-NEXT: %11 = lvx.addd %2, %10 : (!lvx.reg<r12>, !lvx.reg<r61>) -> !lvx.reg<r12>

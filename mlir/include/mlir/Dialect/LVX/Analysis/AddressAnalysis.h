@@ -103,6 +103,10 @@ std::optional<int64_t> collisionDistance(const AffineAddress &a,
                                          const AffineAddress &b,
                                          int64_t from);
 
+/// The base operand of a plain memory access (the masked pseudos included),
+/// from LVXMemoryAccess.inc's address roles; null for anything else.
+Value baseOf(Operation *op);
+
 /// The loop's trip count when its bounds and step are constants.
 std::optional<int64_t> constantTripCount(lvx_scf::ForOp loop);
 

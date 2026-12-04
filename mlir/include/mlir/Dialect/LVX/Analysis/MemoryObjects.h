@@ -32,6 +32,14 @@
 // Two accesses to the SAME object are never disjoint here: views of one
 // buffer may overlap, and that is the dependence test's to decide.
 //
+// THE FRAME is an object of its own, and more isolated than any other: the
+// slots `-lvx-allocate-registers` lays out below the stack pointer (spills,
+// callee-saved registers, $ra) are reached only through the frame base it
+// creates, no address of one is ever formed or passed on, and nothing else
+// in the function addresses the stack. So a frame access (`kFrameAttr`) is
+// disjoint from every access that is not one, tagged or not; two frame
+// accesses are told apart by their offsets (AddressAnalysis.h).
+//
 //===----------------------------------------------------------------------===//
 
 #ifndef MLIR_DIALECT_LVX_ANALYSIS_MEMORYOBJECTS_H
@@ -53,6 +61,8 @@ constexpr llvm::StringLiteral kObjectAttr = "lvx.object";
 /// On an LVX access: `[group, member, ...]`, one pair per
 /// `memref.distinct_objects` its chain passed through.
 constexpr llvm::StringLiteral kDistinctAttr = "lvx.distinct";
+/// On an LVX access: it addresses this function's own frame.
+constexpr llvm::StringLiteral kFrameAttr = "lvx.frame";
 
 /// What a memref reaches.
 struct MemoryObject {
@@ -74,11 +84,16 @@ bool provablyDisjoint(const MemoryObject &a, const MemoryObject &b);
 void tagAccess(Operation *access, const MemoryObject &object,
                llvm::DenseMap<void *, int64_t> &ids);
 
-/// Copies the two tags from `from` to `to`, where `to` replaces `from` or is
-/// the access `from` lowers to.
+/// Copies the tags from `from` to `to`, where `to` replaces `from` or is the
+/// access `from` lowers to.
 void copyMemoryTags(Operation *from, Operation *to);
 
-/// Whether two tagged LVX accesses provably touch disjoint storage.
+/// Marks every memory access whose base is `frameBase` with `kFrameAttr`.
+/// Only for the frame base the allocator creates: the claim is that nothing
+/// else reaches that storage.
+void tagFrameAccesses(Value frameBase);
+
+/// Whether two LVX accesses provably touch disjoint storage.
 bool accessesDisjoint(Operation *a, Operation *b);
 
 } // namespace lvx

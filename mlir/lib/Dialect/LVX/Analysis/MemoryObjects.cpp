@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "mlir/Dialect/LVX/Analysis/MemoryObjects.h"
+#include "mlir/Dialect/LVX/Analysis/AddressAnalysis.h"
 
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/Builders.h"
@@ -88,12 +89,24 @@ void mlir::lvx::tagAccess(Operation *access, const MemoryObject &object,
 }
 
 void mlir::lvx::copyMemoryTags(Operation *from, Operation *to) {
-  for (StringRef name : {kObjectAttr.data(), kDistinctAttr.data()})
+  for (StringRef name :
+       {kObjectAttr.data(), kDistinctAttr.data(), kFrameAttr.data()})
     if (Attribute a = from->getAttr(name))
       to->setAttr(name, a);
 }
 
+void mlir::lvx::tagFrameAccesses(Value frameBase) {
+  UnitAttr unit = UnitAttr::get(frameBase.getContext());
+  // The frame base as the access's BASE (its role from LVXMemoryAccess.inc),
+  // not as a stored value or a register offset.
+  for (Operation *op : frameBase.getUsers())
+    if (baseOf(op) == frameBase)
+      op->setAttr(kFrameAttr, unit);
+}
+
 bool mlir::lvx::accessesDisjoint(Operation *a, Operation *b) {
+  if (a->hasAttr(kFrameAttr) != b->hasAttr(kFrameAttr))
+    return true;
   auto da = a->getAttrOfType<DenseI64ArrayAttr>(kDistinctAttr);
   auto db = b->getAttrOfType<DenseI64ArrayAttr>(kDistinctAttr);
   if (da && db)

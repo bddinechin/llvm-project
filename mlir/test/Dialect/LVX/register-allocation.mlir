@@ -144,15 +144,15 @@ lvx_func.func @loop(%a: !lvx.reg<r0>) -> !lvx.reg<r0> {
 // CHECK-NEXT: %2 = lvx.sbfd %0, %1 : (!lvx.reg<r12>, !lvx.reg<r61>) -> !lvx.reg<r12>
 // CHECK-NEXT: %3 = lvx.reg_live_in : !lvx.reg<ra>
 // CHECK-NEXT: %4 = lvx.get %3 : (!lvx.reg<ra>) -> !lvx.reg<r61>
-// CHECK-NEXT: lvx.sd %4, %2, 0 : i64 : (!lvx.reg<r61>, !lvx.reg<r12>)
+// CHECK-NEXT: lvx.sd %4, %2, 0 : i64 {lvx.frame} : (!lvx.reg<r61>, !lvx.reg<r12>)
 // CHECK-NEXT: %5 = lvx.reg_live_in : !lvx.reg<r14>
-// CHECK-NEXT: lvx.sd %5, %2, 8 : i64 : (!lvx.reg<r14>, !lvx.reg<r12>)
+// CHECK-NEXT: lvx.sd %5, %2, 8 : i64 {lvx.frame} : (!lvx.reg<r14>, !lvx.reg<r12>)
 // CHECK-NEXT: %6 = lvx.mv %arg0 : (!lvx.reg<r0>) -> !lvx.reg<r14>
 // CHECK-NEXT: %7 = lvx_func.call @callee(%arg0) : (!lvx.reg<r0>) -> !lvx.reg<r0>
 // CHECK-NEXT: %8 = lvx.addd %6, %7 : (!lvx.reg<r14>, !lvx.reg<r0>) -> !lvx.reg<r0>
-// CHECK-NEXT: %9 = lvx.ld %2, 8 : i64 : (!lvx.reg<r12>) -> !lvx.reg<r14>
+// CHECK-NEXT: %9 = lvx.ld %2, 8 : i64 {lvx.frame} : (!lvx.reg<r12>) -> !lvx.reg<r14>
 // CHECK-NEXT: lvx.reg_live_out %9 : !lvx.reg<r14>
-// CHECK-NEXT: %10 = lvx.ld %2, 0 : i64 : (!lvx.reg<r12>) -> !lvx.reg<r61>
+// CHECK-NEXT: %10 = lvx.ld %2, 0 : i64 {lvx.frame} : (!lvx.reg<r12>) -> !lvx.reg<r61>
 // CHECK-NEXT: %11 = lvx.set %10 : (!lvx.reg<r61>) -> !lvx.reg<ra>
 // CHECK-NEXT: %12 = lvx.li 32 : i64 : !lvx.reg<r61>
 // CHECK-NEXT: %13 = lvx.addd %2, %12 : (!lvx.reg<r12>, !lvx.reg<r61>) -> !lvx.reg<r12>
@@ -260,19 +260,19 @@ lvx_func.func @cmove_tied(%a: !lvx.reg<r0>, %b: !lvx.reg<r1>, %c: !lvx.reg<r2>)
 // CHECK-NEXT: %2 = lvx.sbfd %0, %1 : (!lvx.reg<r12>, !lvx.reg<r61>) -> !lvx.reg<r12>
 // CHECK-NEXT: %3 = lvx.reg_live_in : !lvx.reg<ra>
 // CHECK-NEXT: %4 = lvx.get %3 : (!lvx.reg<ra>) -> !lvx.reg<r61>
-// CHECK-NEXT: lvx.sd %4, %2, 0 : i64 : (!lvx.reg<r61>, !lvx.reg<r12>)
+// CHECK-NEXT: lvx.sd %4, %2, 0 : i64 {lvx.frame} : (!lvx.reg<r61>, !lvx.reg<r12>)
 // CHECK-NEXT: %5 = lvx.reg_live_in : !lvx.reg<r14>
-// CHECK-NEXT: lvx.sd %5, %2, 8 : i64 : (!lvx.reg<r14>, !lvx.reg<r12>)
+// CHECK-NEXT: lvx.sd %5, %2, 8 : i64 {lvx.frame} : (!lvx.reg<r14>, !lvx.reg<r12>)
 // CHECK-NEXT: %6 = lvx.reg_live_in : !lvx.reg<r18>
 // CHECK-NEXT: %7 = lvx.reg_live_in : !lvx.reg<r19>
 // CHECK-NEXT: %8 = lvx.concat %6, %7 : (!lvx.reg<r18>, !lvx.reg<r19>) -> !lvx.pair<r18r19>
-// CHECK-NEXT: lvx.sq %8, %2, 16 : i64 : (!lvx.pair<r18r19>, !lvx.reg<r12>)
+// CHECK-NEXT: lvx.sq %8, %2, 16 : i64 {lvx.frame} : (!lvx.pair<r18r19>, !lvx.reg<r12>)
 // CHECK-NEXT: %9 = lvx.reg_live_in : !lvx.reg<r20>
 // CHECK-NEXT: %10 = lvx.reg_live_in : !lvx.reg<r21>
 // CHECK-NEXT: %11 = lvx.reg_live_in : !lvx.reg<r22>
 // CHECK-NEXT: %12 = lvx.reg_live_in : !lvx.reg<r23>
 // CHECK-NEXT: %13 = lvx.concat %9, %10, %11, %12 : (!lvx.reg<r20>, !lvx.reg<r21>, !lvx.reg<r22>, !lvx.reg<r23>) -> !lvx.quad<r20r21r22r23>
-// CHECK-NEXT: lvx.so %13, %2, 32 : i64 : (!lvx.quad<r20r21r22r23>, !lvx.reg<r12>)
+// CHECK-NEXT: lvx.so %13, %2, 32 : i64 {lvx.frame} : (!lvx.quad<r20r21r22r23>, !lvx.reg<r12>)
 // CHECK-NEXT: %14 = lvx.mv %arg0 : (!lvx.reg<r0>) -> !lvx.reg<r14>
 // CHECK-NEXT: %15 = lvx.mv %arg1 : (!lvx.reg<r1>) -> !lvx.reg<r18>
 // CHECK-NEXT: %16 = lvx.mv %arg2 : (!lvx.reg<r2>) -> !lvx.reg<r19>
@@ -286,14 +286,14 @@ lvx_func.func @cmove_tied(%a: !lvx.reg<r0>, %b: !lvx.reg<r1>, %c: !lvx.reg<r2>)
 // CHECK-NEXT: %24 = lvx.addd %23, %17 : (!lvx.reg<r0>, !lvx.reg<r20>) -> !lvx.reg<r0>
 // CHECK-NEXT: %25 = lvx.addd %24, %18 : (!lvx.reg<r0>, !lvx.reg<r21>) -> !lvx.reg<r0>
 // CHECK-NEXT: %26 = lvx.addd %25, %19 : (!lvx.reg<r0>, !lvx.reg<r22>) -> !lvx.reg<r0>
-// CHECK-NEXT: %27 = lvx.ld %2, 8 : i64 : (!lvx.reg<r12>) -> !lvx.reg<r14>
+// CHECK-NEXT: %27 = lvx.ld %2, 8 : i64 {lvx.frame} : (!lvx.reg<r12>) -> !lvx.reg<r14>
 // CHECK-NEXT: lvx.reg_live_out %27 : !lvx.reg<r14>
-// CHECK-NEXT: %28 = lvx.lq %2, 16 : i64 : (!lvx.reg<r12>) -> !lvx.pair<r18r19>
+// CHECK-NEXT: %28 = lvx.lq %2, 16 : i64 {lvx.frame} : (!lvx.reg<r12>) -> !lvx.pair<r18r19>
 // CHECK-NEXT: %29 = lvx.lane %28[0] : (!lvx.pair<r18r19>) -> !lvx.reg<r18>
 // CHECK-NEXT: lvx.reg_live_out %29 : !lvx.reg<r18>
 // CHECK-NEXT: %30 = lvx.lane %28[1] : (!lvx.pair<r18r19>) -> !lvx.reg<r19>
 // CHECK-NEXT: lvx.reg_live_out %30 : !lvx.reg<r19>
-// CHECK-NEXT: %31 = lvx.lo %2, 32 : i64 : (!lvx.reg<r12>) -> !lvx.quad<r20r21r22r23>
+// CHECK-NEXT: %31 = lvx.lo %2, 32 : i64 {lvx.frame} : (!lvx.reg<r12>) -> !lvx.quad<r20r21r22r23>
 // CHECK-NEXT: %32 = lvx.lane %31[0] : (!lvx.quad<r20r21r22r23>) -> !lvx.reg<r20>
 // CHECK-NEXT: lvx.reg_live_out %32 : !lvx.reg<r20>
 // CHECK-NEXT: %33 = lvx.lane %31[1] : (!lvx.quad<r20r21r22r23>) -> !lvx.reg<r21>
@@ -302,7 +302,7 @@ lvx_func.func @cmove_tied(%a: !lvx.reg<r0>, %b: !lvx.reg<r1>, %c: !lvx.reg<r2>)
 // CHECK-NEXT: lvx.reg_live_out %34 : !lvx.reg<r22>
 // CHECK-NEXT: %35 = lvx.lane %31[3] : (!lvx.quad<r20r21r22r23>) -> !lvx.reg<r23>
 // CHECK-NEXT: lvx.reg_live_out %35 : !lvx.reg<r23>
-// CHECK-NEXT: %36 = lvx.ld %2, 0 : i64 : (!lvx.reg<r12>) -> !lvx.reg<r61>
+// CHECK-NEXT: %36 = lvx.ld %2, 0 : i64 {lvx.frame} : (!lvx.reg<r12>) -> !lvx.reg<r61>
 // CHECK-NEXT: %37 = lvx.set %36 : (!lvx.reg<r61>) -> !lvx.reg<ra>
 // CHECK-NEXT: %38 = lvx.li 64 : i64 : !lvx.reg<r61>
 // CHECK-NEXT: %39 = lvx.addd %2, %38 : (!lvx.reg<r12>, !lvx.reg<r61>) -> !lvx.reg<r12>
