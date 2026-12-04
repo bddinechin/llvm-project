@@ -1,9 +1,10 @@
 // -lvx-unroll (lvx-csw/docs/lvx-mlir-unrolling.md): the factor chosen from
-// the modulo scheduling bounds, the copies' induction folded into the
+// the modulo scheduling bounds with the copies' accesses coalesced, the copies' induction folded into the
 // displacements, the remainder of a constant and of a run-time trip count,
 // and lvx.safelen divided by the factor.
 //
 // RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-unroll))' | FileCheck %s --check-prefix=AUTO
+// RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-unroll{coalesce=0}))' | FileCheck %s --check-prefix=NOCO
 // RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-unroll{factor=4}))' | FileCheck %s --check-prefix=LOOP
 // RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-unroll{factor=4 remainder=superblock}))' | FileCheck %s --check-prefix=SB
 
@@ -22,10 +23,21 @@
 // AUTO-NEXT: {{^ *}$}}
 
 // AUTO-LABEL: lvx_func.func @whole
-// AUTO: %[[ONE:.*]] = lvx.li 1 : i64
-// AUTO: lvx_scf.for %{{.*}} step %[[ONE]]
-// AUTO-COUNT-1: lvx.ld
+// AUTO: %[[TWO:.*]] = lvx.li 2 : i64
+// AUTO: lvx_scf.for %{{.*}} step %[[TWO]]
+// AUTO: %[[Q:.*]] = lvx.lq %[[P:.*]], 0 : i64
+// AUTO-NOT: lvx.ld
+// AUTO: %[[V:.*]] = lvx.concat
+// AUTO: lvx.sq %[[V]], %[[P]], 0 : i64
+// AUTO-NOT: lvx.sd
 // AUTO: lvx_func.return
+
+// The same loop without coalescing: no factor beats the bound of 1.
+// NOCO-LABEL: lvx_func.func @whole
+// NOCO: %[[ONE:.*]] = lvx.li 1 : i64
+// NOCO: lvx_scf.for %{{.*}} step %[[ONE]]
+// NOCO-COUNT-1: lvx.ld
+// NOCO: lvx_func.return
 
 // 63 by 4: 15 trips to 60, then 60, 61 and 62 in straight line.
 // LOOP-LABEL: lvx_func.func @constant_remainder
@@ -100,7 +112,9 @@ lvx_func.func @saxpy(%x: !lvx.reg<r0>, %y: !lvx.reg<r1>, %a: !lvx.reg<r2>) {
 }
 
 // One load and one store against two LSUs: ResMII 1 is already whole, and
-// no factor beats it, so the loop stays as it is.
+// no factor beats it -- unless the copies coalesce (-lvx-coalesce): two
+// copies are one `lq` and one `sq`, the same two LSU slots for two
+// iterations, so `factor` = 0 picks 2.
 lvx_func.func @whole(%x: !lvx.reg<r0>) {
   %lo = lvx.li 0 : i64 : !lvx.reg
   %hi = lvx.li 64 : i64 : !lvx.reg

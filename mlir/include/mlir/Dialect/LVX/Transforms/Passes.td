@@ -441,9 +441,46 @@ def LVXUnrollPass : Pass<"lvx-unroll", "::mlir::lvx_func::FuncOp"> {
            /*default=*/"true",
            "Build the candidates' problems with the address analysis, as "
            "-lvx-modulo-schedule does by default">,
+    Option<"coalesce", "coalesce", "bool", /*default=*/"true",
+           "Merge adjacent 64- and 128-bit loads and stores of the unrolled "
+           "body into wider ones where that lowers the bound (-lvx-coalesce), "
+           "and choose the factor with the merge applied">,
   ];
   let dependentDialects = ["::mlir::lvx::LVXDialect",
                            "::mlir::lvx_scf::LVXSCFDialect"];
+}
+
+def LVXCoalescePass : Pass<"lvx-coalesce", "::mlir::lvx_func::FuncOp"> {
+  let summary = "Merge adjacent 64/128-bit accesses into wider ones";
+  let description = [{
+    In each innermost `lvx_scf.for`, two `ld` on one base at displacements d
+    and d + 8 become one `lq` and two `lvx.lane` views, then two `lq` at d
+    and d + 16 one `lo`; two such stores become one `lvx.concat` and the
+    wider store. `ld`/`lq`/`lo` reserve the same (one LSU slot and the
+    auxiliary write port), as do `sd`/`sq`/`so` (plus MEMW, of which a
+    bundle has one), with the same latencies, so each merge halves the
+    loop's LSU and MEMW demand.
+
+    That is worth something only where one of them binds, and the merged
+    form constrains the register allocator, so a loop is coalesced only when
+    the merge lowers its modulo scheduling bound, max(RecMII, ResMII), tried
+    on a copy first. `force` coalesces whatever is legal.
+
+    Legal: the same variant and memory tags; no access between the two that
+    may touch the bytes the merge moves (the object tags, and the address
+    analysis within one execution of the block); halves the allocator can
+    place -- see Coalesce.cpp. `-lvx-unroll` applies the same merge to its
+    copies by default (`coalesce`).
+  }];
+  let options = [
+    Option<"force", "force", "bool", /*default=*/"false",
+           "Coalesce whatever is legal, whether or not it lowers the bound">,
+    Option<"addressAnalysis", "address-analysis", "bool",
+           /*default=*/"true",
+           "Use the address analysis for the memory order, and for the "
+           "bounds">,
+  ];
+  let dependentDialects = ["::mlir::lvx::LVXDialect"];
 }
 
 def LVXModuloSchedulePass

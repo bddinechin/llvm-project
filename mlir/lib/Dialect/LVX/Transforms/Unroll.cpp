@@ -27,6 +27,7 @@
 
 #include "mlir/Dialect/LVX/Analysis/AddressAnalysis.h"
 #include "mlir/Dialect/LVX/IR/LVX.h"
+#include "mlir/Dialect/LVX/Transforms/Coalesce.h"
 #include "mlir/Dialect/LVX/Transforms/ModuloScheduling.h"
 #include "mlir/Dialect/LVXFunc/IR/LVXFunc.h"
 #include "mlir/Dialect/LVXSCF/IR/LVXSCF.h"
@@ -262,26 +263,35 @@ struct Candidate {
 };
 } // namespace
 
-/// The unrolled loop's bound, from a throwaway copy built in front of `loop`.
+/// The unrolled loop's bound, from a throwaway copy built in front of `loop`,
+/// with its accesses coalesced where that lowers it (`coalesce`).
 static std::optional<int64_t> boundOf(lvx_scf::ForOp loop, int64_t step,
-                                      unsigned factor, bool addressAnalysis) {
+                                      unsigned factor, bool addressAnalysis,
+                                      bool coalesce) {
   OpBuilder b(loop);
   lvx_scf::ForOp trial =
       buildUnrolled(b, loop, step, factor, loop.getUpperBound());
   Operation *stepOp = trial.getStep().getDefiningOp();
   foldAndShare(trial);
-  std::optional<int64_t> bound;
-  {
-    // A problem that cannot be built fails for the loop as it is too, and
-    // -lvx-modulo-schedule reports it there.
-    ScopedDiagnosticHandler quiet(loop.getContext(),
-                                  [](Diagnostic &) { return success(); });
-    FailureOr<ModuloProblem> p = ModuloProblem::build(trial, addressAnalysis);
-    if (succeeded(p))
-      bound = p->lower();
-  }
+  if (coalesce)
+    coalesceLoop(trial, addressAnalysis);
+  std::optional<int64_t> bound = loopBound(trial, addressAnalysis);
   trial.erase();
   stepOp->erase();
+  return bound;
+}
+
+/// The bound of `loop` itself, coalesced where that lowers it: the u = 1
+/// candidate, which the unrolled ones must beat.
+static std::optional<int64_t> ownBoundOf(lvx_scf::ForOp loop,
+                                         bool addressAnalysis, bool coalesce) {
+  if (!coalesce)
+    return loopBound(loop, addressAnalysis);
+  OpBuilder b(loop);
+  auto trial = cast<lvx_scf::ForOp>(b.clone(*loop));
+  coalesceLoop(trial, addressAnalysis);
+  std::optional<int64_t> bound = loopBound(trial, addressAnalysis);
+  trial.erase();
   return bound;
 }
 
@@ -313,19 +323,15 @@ struct LVXUnrollPass : public lvx::impl::LVXUnrollPassBase<LVXUnrollPass> {
       return llvm::isPowerOf2_32(factor) && fits(factor) ? factor : 1;
 
     Candidate best;
-    {
-      ScopedDiagnosticHandler quiet(loop.getContext(),
-                                    [](Diagnostic &) { return success(); });
-      FailureOr<ModuloProblem> p = ModuloProblem::build(loop, addressAnalysis);
-      if (failed(p))
-        return 1;
-      best.bound = p->lower();
-    }
+    std::optional<int64_t> own = ownBoundOf(loop, addressAnalysis, coalesce);
+    if (!own)
+      return 1;
+    best.bound = *own;
     LLVM_DEBUG(llvm::dbgs() << "lvx-unroll: " << loop.getLoc() << " u=1 bound "
                             << best.bound);
     for (unsigned u = 2; u <= maxFactor && fits(u); u *= 2) {
       std::optional<int64_t> bound =
-          boundOf(loop, step, u, addressAnalysis);
+          boundOf(loop, step, u, addressAnalysis, coalesce);
       LLVM_DEBUG(llvm::dbgs() << " | u=" << u << " bound "
                               << (bound ? *bound : -1));
       // bound / u < best.bound / best.factor, without the division.
@@ -349,6 +355,10 @@ struct LVXUnrollPass : public lvx::impl::LVXUnrollPassBase<LVXUnrollPass> {
       Value ub = b.create<LiOp>(loc, t, i64(lb + main * u * step));
       lvx_scf::ForOp unrolled = buildUnrolled(b, loop, step, u, ub);
       foldAndShare(unrolled);
+    if (coalesce)
+      coalesceLoop(unrolled, addressAnalysis);
+      if (coalesce)
+        coalesceLoop(unrolled, addressAnalysis);
       b.setInsertionPointAfter(unrolled);
       SmallVector<Value> carried(unrolled.getResults());
       for (int64_t j = 0; j != left; ++j) {
@@ -375,6 +385,8 @@ struct LVXUnrollPass : public lvx::impl::LVXUnrollPassBase<LVXUnrollPass> {
     Value mid = b.create<AdddOp>(loc, t, loop.getLowerBound(), span);
     lvx_scf::ForOp unrolled = buildUnrolled(b, loop, step, u, mid);
     foldAndShare(unrolled);
+    if (coalesce)
+      coalesceLoop(unrolled, addressAnalysis);
 
     b.setInsertionPointAfter(unrolled);
     if (remainder == "superblock") {
@@ -440,6 +452,8 @@ struct LVXUnrollPass : public lvx::impl::LVXUnrollPassBase<LVXUnrollPass> {
       unsigned u = chooseFactor(loop, *step, trip);
       if (u > 1)
         unroll(loop, *step, u, trip);
+      else if (coalesce)
+        coalesceLoop(loop, addressAnalysis);
     }
   }
 };

@@ -12,6 +12,7 @@ add_mlir_dialect_library(MLIRLVXTransforms
   Schedule.cpp
   UncachedLoads.cpp
   Unroll.cpp
+  Coalesce.cpp
   EmitAsm.cpp
 
   ADDITIONAL_HEADER_DIRS
