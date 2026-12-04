@@ -236,7 +236,11 @@ static Value createFloatBinary(ConversionPatternRewriter &rewriter,
 // Integer arithmetic
 //===----------------------------------------------------------------------===//
 
-template <typename SourceOp, typename DOp, typename WOp>
+/// `Reversed`: the instruction takes `SourceOp`'s operands in the other
+/// order. `sbf*` subtracts its FIRST source from its SECOND -- the machine
+/// description's order, which is this dialect's too (LVXLaneOps.inc) -- so
+/// `arith.subi %a, %b` is `lvx.sbfd %b, %a`.
+template <typename SourceOp, typename DOp, typename WOp, bool Reversed = false>
 struct IntBinaryToLVX : public OpConversionPattern<SourceOp> {
   using OpConversionPattern<SourceOp>::OpConversionPattern;
   using OpAdaptor = typename OpConversionPattern<SourceOp>::OpAdaptor;
@@ -247,9 +251,11 @@ struct IntBinaryToLVX : public OpConversionPattern<SourceOp> {
       return failure();
     Type regTy = this->getTypeConverter()->convertType(op.getType());
     unsigned width = getScalarBitWidth(op.getType());
+    Value lhs = adaptor.getLhs(), rhs = adaptor.getRhs();
+    if (Reversed)
+      std::swap(lhs, rhs);
     Value result = createIntBinary<DOp, WOp>(rewriter, op.getLoc(), width,
-                                             regTy, adaptor.getLhs(),
-                                             adaptor.getRhs());
+                                             regTy, lhs, rhs);
     rewriter.replaceOp(op, result);
     return success();
   }
@@ -267,7 +273,8 @@ using MinSIToLVX = IntBinaryToLVX<arith::MinSIOp, lvx::MindOp, lvx::MinwOp>;
 using MaxSIToLVX = IntBinaryToLVX<arith::MaxSIOp, lvx::MaxdOp, lvx::MaxwOp>;
 using MinUIToLVX = IntBinaryToLVX<arith::MinUIOp, lvx::MinudOp, lvx::MinuwOp>;
 using MaxUIToLVX = IntBinaryToLVX<arith::MaxUIOp, lvx::MaxudOp, lvx::MaxuwOp>;
-using SubIToLVX = IntBinaryToLVX<arith::SubIOp, lvx::SbfdOp, lvx::SbfwOp>;
+using SubIToLVX =
+    IntBinaryToLVX<arith::SubIOp, lvx::SbfdOp, lvx::SbfwOp, /*Reversed=*/true>;
 using MulIToLVX = IntBinaryToLVX<arith::MulIOp, lvx::MuldOp, lvx::MulwOp>;
 using AndIToLVX = IntBinaryToLVX<arith::AndIOp, lvx::AnddOp, lvx::AndwOp>;
 using OrIToLVX  = IntBinaryToLVX<arith::OrIOp,  lvx::IordOp, lvx::IorwOp>;
@@ -318,7 +325,9 @@ using RemUIToLVX = DivModToLVX<arith::RemUIOp, lvx::DivmodudOp, lvx::DivmoduwOp,
 // Float arithmetic
 //===----------------------------------------------------------------------===//
 
-template <typename SourceOp, typename DOp, typename WOp>
+/// `Reversed` as for IntBinaryToLVX: `fsbf*` subtracts its first source from
+/// its second.
+template <typename SourceOp, typename DOp, typename WOp, bool Reversed = false>
 struct FloatBinaryToLVX : public OpConversionPattern<SourceOp> {
   using OpConversionPattern<SourceOp>::OpConversionPattern;
   using OpAdaptor = typename OpConversionPattern<SourceOp>::OpAdaptor;
@@ -329,16 +338,19 @@ struct FloatBinaryToLVX : public OpConversionPattern<SourceOp> {
       return failure();
     Type regTy = this->getTypeConverter()->convertType(op.getType());
     unsigned width = getScalarBitWidth(op.getType());
+    Value lhs = adaptor.getLhs(), rhs = adaptor.getRhs();
+    if (Reversed)
+      std::swap(lhs, rhs);
     Value result = createFloatBinary<DOp, WOp>(rewriter, op.getLoc(), width,
-                                               regTy, adaptor.getLhs(),
-                                               adaptor.getRhs());
+                                               regTy, lhs, rhs);
     rewriter.replaceOp(op, result);
     return success();
   }
 };
 
 using AddFToLVX = FloatBinaryToLVX<arith::AddFOp, lvx::FadddOp, lvx::FaddwOp>;
-using SubFToLVX = FloatBinaryToLVX<arith::SubFOp, lvx::FsbfdOp, lvx::FsbfwOp>;
+using SubFToLVX = FloatBinaryToLVX<arith::SubFOp, lvx::FsbfdOp, lvx::FsbfwOp,
+                                   /*Reversed=*/true>;
 using MulFToLVX = FloatBinaryToLVX<arith::MulFOp, lvx::FmuldOp, lvx::FmulwOp>;
 using DivFToLVX = FloatBinaryToLVX<arith::DivFOp, lvx::FdivdOp, lvx::FdivwOp>;
 
@@ -726,11 +738,12 @@ struct ExtIToLVX : public OpConversionPattern<SourceOp> {
     if (inWidth == 1) {
       // i1 -> wider: our compares/constants already store exactly 0 or 1 in
       // the full register. Zero-extension is therefore a no-op; sign
-      // extension of a 1-bit value maps 1 -> all-ones, computed as `0 - x`.
+      // extension of a 1-bit value maps 1 -> all-ones, computed as `0 - x`:
+      // `sbfd x, 0`, x subtracted from zero.
       if (IsSigned) {
         Value zero = rewriter.create<lvx::LiOp>(
             loc, regTy, rewriter.getI64IntegerAttr(0));
-        result = rewriter.create<lvx::SbfdOp>(loc, regTy, zero, in);
+        result = rewriter.create<lvx::SbfdOp>(loc, regTy, in, zero);
       } else {
         result = rewriter.create<lvx::MvOp>(loc, regTy, in);
       }
@@ -1547,32 +1560,25 @@ struct VectorInterleaveToLVX : public OpConversionPattern<vector::InterleaveOp> 
 // Elementwise arithmetic on vectors (docs/VectorCoverage.md, Phase 1).
 //
 // A scalar pattern keys on one bit -- `w` below 33 bits, `d` above. A lane
-// pattern keys on four element widths and two tuple widths, so the tables
-// below name one LVX op per (family, element width) at pair width, and one
-// at quad width, where `NoLaneOp` means the ISA has no instruction for that
-// shape. A row with `NoLaneOp` at pair width fails the conversion and
-// becomes a class-D row of the coverage table; a row with `NoLaneOp` only at
-// quad width is *split* into the two pair ops over lane views, which is what
-// `Builtin@split` would have produced had the builtin been declared (a
-// missing `split:` is a Builtin.yml record, not a missing instruction --
-// VectorCoverage.md §5).
+// pattern keys on four element widths and two tuple widths, and which op
+// does what at each is BE/MLIR's `LVXLaneOps.inc`: one row per (operation,
+// lane width), naming the pair op, the quad composite if any, and where each
+// argument goes. A shape with no row fails the conversion and becomes a
+// class-D row of the coverage table; a row with no composite is *split* into
+// the two pair ops over lane views, which is what `Builtin@split` would have
+// produced had the builtin been declared (a missing `split:` is a
+// Builtin.yml record, not a missing instruction -- VectorCoverage.md §5).
+//
+// Until 2026-12-04 these were hand-written type lists, eight op classes a
+// source op. The table replaced them with no change to the output; what it
+// adds is that a new lane-wise instruction needs no edit here, only a name
+// in BehaviorShape.pm's %LANE_OPERATION.
 //===----------------------------------------------------------------------===//
 
-/// The (family, element width) shapes the ISA does not have.
+/// A (family, element width) shape the ISA does not have, in the narrowing
+/// and widening tables below -- the conversions between lane widths, which
+/// the lane-op table does not name.
 struct NoLaneOp {};
-
-template <typename Op> struct LaneBinary {
-  static Value create(ConversionPatternRewriter &rewriter, Location loc,
-                      Type resultTy, Value lhs, Value rhs) {
-    return rewriter.create<Op>(loc, resultTy, lhs, rhs);
-  }
-};
-template <> struct LaneBinary<NoLaneOp> {
-  static Value create(ConversionPatternRewriter &, Location, Type, Value,
-                      Value) {
-    return {};
-  }
-};
 
 template <typename Op> struct LaneUnary {
   static Value create(ConversionPatternRewriter &rewriter, Location loc,
@@ -1586,22 +1592,6 @@ template <> struct LaneUnary<NoLaneOp> {
   }
 };
 
-/// The same, for an op carrying a rounding-mode modifier: `fround*`, `frint*`
-/// and `fsqrt*` take a `floatmode` the lowering chooses, where `fneg`/`fabs`
-/// take none.
-template <typename Op> struct LaneUnaryMode {
-  static Value create(ConversionPatternRewriter &rewriter, Location loc,
-                      Type resultTy, Value operand, FloatModeAttr mode) {
-    return rewriter.create<Op>(loc, resultTy, operand, mode);
-  }
-};
-template <> struct LaneUnaryMode<NoLaneOp> {
-  static Value create(ConversionPatternRewriter &, Location, Type, Value,
-                      FloatModeAttr) {
-    return {};
-  }
-};
-
 /// The pair halves of a quad, as lane views (no instruction).
 static Value quadHalf(ConversionPatternRewriter &rewriter, Location loc,
                       Value quad, unsigned k) {
@@ -1611,206 +1601,206 @@ static Value quadHalf(ConversionPatternRewriter &rewriter, Location loc,
   return rewriter.create<lvx::LaneOp>(loc, pairTy, quad, 2 * k);
 }
 
-template <typename B, typename H, typename W, typename D>
-static Value byWidthBinary(unsigned bits, ConversionPatternRewriter &rewriter,
-                           Location loc, Type resultTy, Value lhs, Value rhs) {
-  switch (bits) {
-  case 8:  return LaneBinary<B>::create(rewriter, loc, resultTy, lhs, rhs);
-  case 16: return LaneBinary<H>::create(rewriter, loc, resultTy, lhs, rhs);
-  case 32: return LaneBinary<W>::create(rewriter, loc, resultTy, lhs, rhs);
-  case 64: return LaneBinary<D>::create(rewriter, loc, resultTy, lhs, rhs);
-  }
-  return {};
+/// One lane-wise operation at one lane width: what `LVXLaneOps.inc` says,
+/// with the op classes reduced to their names so a row can be held in an
+/// array and the op created generically.
+struct LaneOpRow {
+  StringRef operation; ///< what a lane computes, by its ISD name
+  unsigned laneBits;
+  StringRef pairOp;    ///< the op's name, e.g. "lvx.sbfwq"
+  StringRef quadOp;    ///< its composite's name, or empty where there is none
+  int args[3];         ///< argument k is PairOp's SSA operand args[k]
+};
+
+template <typename Op> static constexpr StringLiteral laneOpName() {
+  return Op::getOperationName();
+}
+template <> constexpr StringLiteral laneOpName<void>() { return ""; }
+
+/// The generated table: every lane-wise op whose Behavior BE/MLIR could name
+/// (lvx-mds MDS/BE/LIB/BehaviorShape.pm, %LANE_OPERATION). Its arguments are
+/// in the description's order, which is this dialect's: `sub` is (1, 0)
+/// because `sbf*` subtracts its first source from its second.
+static ArrayRef<LaneOpRow> generatedLaneOps() {
+  using namespace mlir::lvx;
+  static const LaneOpRow rows[] = {
+#define LVX_LANE_OP(Operation, LaneBits, PairOp, QuadOp, A0, A1, A2, Pinned)   \
+  {#Operation, LaneBits, laneOpName<PairOp>(), laneOpName<QuadOp>(),           \
+   {A0, A1, A2}},
+#include "mlir/Dialect/LVX/IR/LVXLaneOps.inc"
+#undef LVX_LANE_OP
+  };
+  return rows;
 }
 
-template <typename B, typename H, typename W, typename D>
-static Value byWidthUnary(unsigned bits, ConversionPatternRewriter &rewriter,
-                          Location loc, Type resultTy, Value operand) {
-  switch (bits) {
-  case 8:  return LaneUnary<B>::create(rewriter, loc, resultTy, operand);
-  case 16: return LaneUnary<H>::create(rewriter, loc, resultTy, operand);
-  case 32: return LaneUnary<W>::create(rewriter, loc, resultTy, operand);
-  case 64: return LaneUnary<D>::create(rewriter, loc, resultTy, operand);
-  }
-  return {};
+/// The bitwise ops are not lane-wise at all -- `andq`/`iorq`/`eorq` act on
+/// the whole quadword, and `ando`/`ioro`/`eoro` on a quad -- so the
+/// generated table, which reads a lane width out of each Behavior, has no
+/// row for them. These are the rows it would have: one op for every lane
+/// width.
+static ArrayRef<LaneOpRow> bitwiseLaneOps() {
+  using namespace mlir::lvx;
+#define BITWISE(Name, Pair, Quad)                                              \
+  {Name, 8, laneOpName<Pair>(), laneOpName<Quad>(), {0, 1, -1}},               \
+      {Name, 16, laneOpName<Pair>(), laneOpName<Quad>(), {0, 1, -1}},          \
+      {Name, 32, laneOpName<Pair>(), laneOpName<Quad>(), {0, 1, -1}},          \
+      {Name, 64, laneOpName<Pair>(), laneOpName<Quad>(), {0, 1, -1}}
+  static const LaneOpRow rows[] = {BITWISE("and", AndqOp, AndoOp),
+                                   BITWISE("or", IorqOp, IoroOp),
+                                   BITWISE("xor", EorqOp, EoroOp)};
+#undef BITWISE
+  return rows;
 }
 
-template <typename B, typename H, typename W, typename D>
-static Value byWidthUnaryMode(unsigned bits,
-                              ConversionPatternRewriter &rewriter, Location loc,
-                              Type resultTy, Value operand,
-                              FloatModeAttr mode) {
-  switch (bits) {
-  case 8:  return LaneUnaryMode<B>::create(rewriter, loc, resultTy, operand, mode);
-  case 16: return LaneUnaryMode<H>::create(rewriter, loc, resultTy, operand, mode);
-  case 32: return LaneUnaryMode<W>::create(rewriter, loc, resultTy, operand, mode);
-  case 64: return LaneUnaryMode<D>::create(rewriter, loc, resultTy, operand, mode);
-  }
-  return {};
+static const LaneOpRow *findLaneOp(StringRef operation, unsigned laneBits) {
+  for (ArrayRef<LaneOpRow> table : {generatedLaneOps(), bitwiseLaneOps()})
+    for (const LaneOpRow &row : table)
+      if (row.operation == operation && row.laneBits == laneBits)
+        return &row;
+  return nullptr;
 }
 
-/// `SourceOp` on a vector: `P*` at pair width, `Q*` (a composite) at quad
-/// width, and failing that the pair op on each half.
-template <typename SourceOp, typename PB, typename PH, typename PW,
-          typename PD, typename QB, typename QH, typename QW, typename QD>
+/// `opName` on `args`, each placed at the operand the row gives it.
+static Value createLaneOp(ConversionPatternRewriter &rewriter, Location loc,
+                          StringRef opName, const LaneOpRow &row, Type resultTy,
+                          ArrayRef<Value> args,
+                          ArrayRef<NamedAttribute> attrs) {
+  if (opName.empty())
+    return {};
+  SmallVector<Value, 3> operands(args.size());
+  for (auto [k, arg] : llvm::enumerate(args)) {
+    assert(row.args[k] >= 0 && unsigned(row.args[k]) < args.size() &&
+           "argument past the operation's arity");
+    operands[row.args[k]] = arg;
+  }
+  OperationState state(loc, opName);
+  state.addOperands(operands);
+  state.addTypes(resultTy);
+  state.addAttributes(attrs);
+  return rewriter.create(state)->getResult(0);
+}
+
+/// `operation` on lanes of `laneBits`, producing `tupleTy`: the pair op at
+/// 128 bits; at 256, the composite on `quadArgs` where the ISA has one, and
+/// otherwise the pair op on each half, the halves joined by `lvx.concat`.
+/// `scalarArgs` is a bit set of the arguments that are not lanes -- a shift
+/// amount -- which every half reads whole. Null where the ISA has no
+/// instruction for this lane shape.
+static Value lowerLaneOp(ConversionPatternRewriter &rewriter, Location loc,
+                         StringRef operation, unsigned laneBits, Type tupleTy,
+                         ArrayRef<Value> args, ArrayRef<Value> quadArgs,
+                         unsigned scalarArgs = 0,
+                         ArrayRef<NamedAttribute> attrs = {}) {
+  const LaneOpRow *row = findLaneOp(operation, laneBits);
+  if (!row)
+    return {};
+  if (tupleWidth(tupleTy) == 2)
+    return createLaneOp(rewriter, loc, row->pairOp, *row, tupleTy, args, attrs);
+  if (Value composite = createLaneOp(rewriter, loc, row->quadOp, *row, tupleTy,
+                                     quadArgs, attrs))
+    return composite;
+  Type pairTy = lvx::PairType::get(rewriter.getContext(), std::nullopt);
+  Value half[2];
+  for (unsigned k = 0; k != 2; ++k) {
+    SmallVector<Value, 3> halfArgs;
+    for (auto [i, arg] : llvm::enumerate(args))
+      halfArgs.push_back((scalarArgs >> i) & 1 ? arg
+                                               : quadHalf(rewriter, loc, arg, k));
+    half[k] = createLaneOp(rewriter, loc, row->pairOp, *row, pairTy, halfArgs,
+                           attrs);
+  }
+  return rewriter.create<lvx::ConcatOp>(loc, tupleTy,
+                                        ValueRange{half[0], half[1]});
+}
+
+/// The tuple a vector op's result converts to, or null (with the reason
+/// reported) where the op is not a vector or the shape has no tuple.
+template <typename SourceOp>
+static Type laneTupleType(SourceOp op, const TypeConverter &converter,
+                          ConversionPatternRewriter &rewriter) {
+  auto vecTy = dyn_cast<VectorType>(op.getType());
+  if (!vecTy) {
+    (void)rewriter.notifyMatchFailure(op, "the scalar pattern handles this");
+    return {};
+  }
+  Type tupleTy = converter.convertType(vecTy);
+  if (!tupleTy || !tupleWidth(tupleTy)) {
+    (void)rewriter.notifyMatchFailure(op, "vector shape has no register tuple");
+    return {};
+  }
+  return tupleTy;
+}
+
+/// The name of the operation a lane computes, as a type: the patterns below
+/// are templates over it so they register in one `patterns.add<...>`.
+#define LVX_LANE_OPERATION(Tag, Name)                                          \
+  struct Tag {                                                                 \
+    static constexpr StringLiteral operation = Name;                           \
+  }
+
+/// `SourceOp` on a vector, as `Lane::operation` on each lane.
+template <typename SourceOp, typename Lane>
 struct VectorBinaryToLVX : public OpConversionPattern<SourceOp> {
   using OpConversionPattern<SourceOp>::OpConversionPattern;
   using OpAdaptor = typename OpConversionPattern<SourceOp>::OpAdaptor;
   LogicalResult
   matchAndRewrite(SourceOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    auto vecTy = dyn_cast<VectorType>(op.getType());
-    if (!vecTy)
-      return rewriter.notifyMatchFailure(op, "the scalar pattern handles this");
-    Type tupleTy = this->getTypeConverter()->convertType(vecTy);
-    unsigned units = tupleTy ? tupleWidth(tupleTy) : 0;
-    if (!units)
-      return rewriter.notifyMatchFailure(op, "vector shape has no register tuple");
-    unsigned bits = vecTy.getElementTypeBitWidth();
+    Type tupleTy = laneTupleType(op, *this->getTypeConverter(), rewriter);
+    if (!tupleTy)
+      return failure();
     Location loc = op.getLoc();
     Value lhs = adaptor.getLhs(), rhs = adaptor.getRhs();
-    if (units == 2) {
-      Value result = byWidthBinary<PB, PH, PW, PD>(bits, rewriter, loc, tupleTy,
-                                                   lhs, rhs);
-      if (!result)
-        return rewriter.notifyMatchFailure(op, "no instruction for this lane shape");
-      rewriter.replaceOp(op, result);
-      return success();
-    }
     // A quad whose operand is a splat of a scalar: the ISA splats into a pair
     // only, so `VectorBroadcastToLVX` leaves a quad broadcast as the pair
     // splat and relies on the consumer reading it whole. A composite does --
     // each of its parts takes the pair source entire -- but it has to be
     // handed the pair rather than the unresolved pair-to-quad cast the
-    // framework inserts, which is what `pairSplatOf` supplies.
-    //
-    // `vector.fma` has done this since the 8-lane matmul; the plain binaries
-    // had not, so a 256-bit `arith.mulf` against a broadcast scalar failed to
-    // legalize -- "existing live user: lvx.fmulwo ... (!lvx.quad, !lvx.quad)".
-    // PolyBench's gemm at VEC=8 is the first kernel here to ask for it:
-    // `alpha * A[i][k]` is exactly that shape.
-    Value cLhs = pairSplatOf(rewriter, loc, *this->getTypeConverter(), lhs,
-                             op.getLhs());
-    Value cRhs = pairSplatOf(rewriter, loc, *this->getTypeConverter(), rhs,
-                             op.getRhs());
-    if (Value composite = byWidthBinary<QB, QH, QW, QD>(bits, rewriter, loc,
-                                                        tupleTy, cLhs, cRhs)) {
-      rewriter.replaceOp(op, composite);
-      return success();
-    }
-    Type pairTy = lvx::PairType::get(rewriter.getContext(), std::nullopt);
-    Value half[2];
-    for (unsigned k = 0; k != 2; ++k) {
-      half[k] = byWidthBinary<PB, PH, PW, PD>(
-          bits, rewriter, loc, pairTy, quadHalf(rewriter, loc, lhs, k),
-          quadHalf(rewriter, loc, rhs, k));
-      if (!half[k])
-        return rewriter.notifyMatchFailure(op, "no instruction for this lane shape");
-    }
-    rewriter.replaceOpWithNewOp<lvx::ConcatOp>(op, tupleTy,
-                                               ValueRange{half[0], half[1]});
+    // framework inserts, which is what `pairSplatOf` supplies. (PolyBench's
+    // gemm at VEC=8 is what first asked: `alpha * A[i][k]`.)
+    SmallVector<Value, 2> quadArgs;
+    if (tupleWidth(tupleTy) != 2)
+      quadArgs = {pairSplatOf(rewriter, loc, *this->getTypeConverter(), lhs,
+                              op.getLhs()),
+                  pairSplatOf(rewriter, loc, *this->getTypeConverter(), rhs,
+                              op.getRhs())};
+    Value result = lowerLaneOp(rewriter, loc, Lane::operation,
+                               getElementTypeOrSelf(op.getType())
+                                   .getIntOrFloatBitWidth(),
+                               tupleTy, {lhs, rhs}, quadArgs);
+    if (!result)
+      return rewriter.notifyMatchFailure(op, "no instruction for this lane shape");
+    rewriter.replaceOp(op, result);
     return success();
   }
 };
 
-template <typename SourceOp, typename PB, typename PH, typename PW,
-          typename PD, typename QB, typename QH, typename QW, typename QD>
+/// The unary ones; `Mode`, where given, is the rounding the op is read
+/// with: the round-to-integral family (`fround*`) carries a `floatmode` the
+/// lowering chooses, where `fneg`/`fabs`/`fsqrt` take the absent one.
+template <typename SourceOp, typename Lane, int Mode = -1>
 struct VectorUnaryToLVX : public OpConversionPattern<SourceOp> {
   using OpConversionPattern<SourceOp>::OpConversionPattern;
   using OpAdaptor = typename OpConversionPattern<SourceOp>::OpAdaptor;
   LogicalResult
   matchAndRewrite(SourceOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    auto vecTy = dyn_cast<VectorType>(op.getType());
-    if (!vecTy)
-      return rewriter.notifyMatchFailure(op, "the scalar pattern handles this");
-    Type tupleTy = this->getTypeConverter()->convertType(vecTy);
-    unsigned units = tupleTy ? tupleWidth(tupleTy) : 0;
-    if (!units)
-      return rewriter.notifyMatchFailure(op, "vector shape has no register tuple");
-    unsigned bits = vecTy.getElementTypeBitWidth();
-    Location loc = op.getLoc();
+    Type tupleTy = laneTupleType(op, *this->getTypeConverter(), rewriter);
+    if (!tupleTy)
+      return failure();
+    SmallVector<NamedAttribute, 1> attrs;
+    if constexpr (Mode >= 0)
+      attrs.push_back(rewriter.getNamedAttr(
+          "floatmode", FloatModeAttr::get(rewriter.getContext(),
+                                          static_cast<FloatMode>(Mode))));
     Value operand = adaptor.getOperands().front();
-    if (units == 2) {
-      Value result = byWidthUnary<PB, PH, PW, PD>(bits, rewriter, loc, tupleTy,
-                                                  operand);
-      if (!result)
-        return rewriter.notifyMatchFailure(op, "no instruction for this lane shape");
-      rewriter.replaceOp(op, result);
-      return success();
-    }
-    if (Value composite = byWidthUnary<QB, QH, QW, QD>(bits, rewriter, loc,
-                                                       tupleTy, operand)) {
-      rewriter.replaceOp(op, composite);
-      return success();
-    }
-    Type pairTy = lvx::PairType::get(rewriter.getContext(), std::nullopt);
-    Value half[2];
-    for (unsigned k = 0; k != 2; ++k) {
-      half[k] = byWidthUnary<PB, PH, PW, PD>(
-          bits, rewriter, loc, pairTy, quadHalf(rewriter, loc, operand, k));
-      if (!half[k])
-        return rewriter.notifyMatchFailure(op, "no instruction for this lane shape");
-    }
-    rewriter.replaceOpWithNewOp<lvx::ConcatOp>(op, tupleTy,
-                                               ValueRange{half[0], half[1]});
-    return success();
-  }
-};
-
-/// `SourceOp` on a vector, lowered to a packed op that carries a rounding
-/// mode: the round-to-integral family (`fround*`) and `fsqrt*`.
-///
-/// Mode-carrying is the only difference from `VectorUnaryToLVX`, composites
-/// included: `fround{wo,dq}` and `fsqrt{wo,dq}` became `split:` records on
-/// 2026-10-12, so a quad is one op again. The instruction still does not
-/// exist at 256 bits -- the composite *is* the two halves, printed with one
-/// `;;` -- which is why lvx-gcc spells the same thing as a `define_expand`
-/// over both halves in `builtin.md`.
-template <typename SourceOp, typename PB, typename PH, typename PW,
-          typename PD, typename QB, typename QH, typename QW, typename QD,
-          FloatMode Mode>
-struct VectorUnaryModeToLVX : public OpConversionPattern<SourceOp> {
-  using OpConversionPattern<SourceOp>::OpConversionPattern;
-  using OpAdaptor = typename OpConversionPattern<SourceOp>::OpAdaptor;
-  LogicalResult
-  matchAndRewrite(SourceOp op, OpAdaptor adaptor,
-                  ConversionPatternRewriter &rewriter) const override {
-    auto vecTy = dyn_cast<VectorType>(op.getType());
-    if (!vecTy)
-      return rewriter.notifyMatchFailure(op, "the scalar pattern handles this");
-    Type tupleTy = this->getTypeConverter()->convertType(vecTy);
-    unsigned units = tupleTy ? tupleWidth(tupleTy) : 0;
-    if (!units)
-      return rewriter.notifyMatchFailure(op, "vector shape has no register tuple");
-    unsigned bits = vecTy.getElementTypeBitWidth();
-    Location loc = op.getLoc();
-    auto mode = FloatModeAttr::get(rewriter.getContext(), Mode);
-    Value operand = adaptor.getOperands().front();
-    if (units == 2) {
-      Value result = byWidthUnaryMode<PB, PH, PW, PD>(bits, rewriter, loc,
-                                                      tupleTy, operand, mode);
-      if (!result)
-        return rewriter.notifyMatchFailure(op, "no instruction for this lane shape");
-      rewriter.replaceOp(op, result);
-      return success();
-    }
-    if (Value composite = byWidthUnaryMode<QB, QH, QW, QD>(
-            bits, rewriter, loc, tupleTy, operand, mode)) {
-      rewriter.replaceOp(op, composite);
-      return success();
-    }
-    Type pairTy = lvx::PairType::get(rewriter.getContext(), std::nullopt);
-    Value half[2];
-    for (unsigned k = 0; k != 2; ++k) {
-      half[k] = byWidthUnaryMode<PB, PH, PW, PD>(
-          bits, rewriter, loc, pairTy, quadHalf(rewriter, loc, operand, k),
-          mode);
-      if (!half[k])
-        return rewriter.notifyMatchFailure(op, "no instruction for this lane shape");
-    }
-    rewriter.replaceOpWithNewOp<lvx::ConcatOp>(op, tupleTy,
-                                               ValueRange{half[0], half[1]});
+    Value result = lowerLaneOp(rewriter, op.getLoc(), Lane::operation,
+                               getElementTypeOrSelf(op.getType())
+                                   .getIntOrFloatBitWidth(),
+                               tupleTy, {operand}, {operand}, 0, attrs);
+    if (!result)
+      return rewriter.notifyMatchFailure(op, "no instruction for this lane shape");
+    rewriter.replaceOp(op, result);
     return success();
   }
 };
@@ -1824,21 +1814,16 @@ struct VectorUnaryModeToLVX : public OpConversionPattern<SourceOp> {
 /// ISA has one: the shift amount is not a quad, so both parts read the same
 /// register, which is the `file ne "pairedReg"` case BE/MLIR's composite
 /// generator calls "a scalar every part reads".
-template <typename SourceOp, typename PB, typename PH, typename PW, typename PD,
-          typename QB, typename QH, typename QW, typename QD>
+template <typename SourceOp, typename Lane>
 struct VectorShiftToLVX : public OpConversionPattern<SourceOp> {
   using OpConversionPattern<SourceOp>::OpConversionPattern;
   using OpAdaptor = typename OpConversionPattern<SourceOp>::OpAdaptor;
   LogicalResult
   matchAndRewrite(SourceOp op, OpAdaptor adaptor,
                   ConversionPatternRewriter &rewriter) const override {
-    auto vecTy = dyn_cast<VectorType>(op.getType());
-    if (!vecTy)
-      return rewriter.notifyMatchFailure(op, "the scalar pattern handles this");
-    Type tupleTy = this->getTypeConverter()->convertType(vecTy);
-    unsigned units = tupleTy ? tupleWidth(tupleTy) : 0;
-    if (!units)
-      return rewriter.notifyMatchFailure(op, "vector shape has no register tuple");
+    Type tupleTy = laneTupleType(op, *this->getTypeConverter(), rewriter);
+    if (!tupleTy)
+      return failure();
     Location loc = op.getLoc();
     Type regTy = RegisterType::get(rewriter.getContext(), std::nullopt);
 
@@ -1860,31 +1845,15 @@ struct VectorShiftToLVX : public OpConversionPattern<SourceOp> {
       return rewriter.notifyMatchFailure(
           op, "the ISA shifts every lane by one amount; this shift is per-lane");
 
-    unsigned bits = vecTy.getElementTypeBitWidth();
     Value value = adaptor.getLhs();
-    if (units == 2) {
-      Value result = byWidthBinary<PB, PH, PW, PD>(bits, rewriter, loc, tupleTy,
-                                                   value, amount);
-      if (!result)
-        return rewriter.notifyMatchFailure(op, "no shift for this lane width");
-      rewriter.replaceOp(op, result);
-      return success();
-    }
-    if (Value composite = byWidthBinary<QB, QH, QW, QD>(bits, rewriter, loc,
-                                                        tupleTy, value, amount)) {
-      rewriter.replaceOp(op, composite);
-      return success();
-    }
-    Type pairTy = lvx::PairType::get(rewriter.getContext(), std::nullopt);
-    Value half[2];
-    for (unsigned k = 0; k != 2; ++k) {
-      half[k] = byWidthBinary<PB, PH, PW, PD>(
-          bits, rewriter, loc, pairTy, quadHalf(rewriter, loc, value, k), amount);
-      if (!half[k])
-        return rewriter.notifyMatchFailure(op, "no shift for this lane width");
-    }
-    rewriter.replaceOpWithNewOp<lvx::ConcatOp>(op, tupleTy,
-                                               ValueRange{half[0], half[1]});
+    Value result = lowerLaneOp(rewriter, loc, Lane::operation,
+                               getElementTypeOrSelf(op.getType())
+                                   .getIntOrFloatBitWidth(),
+                               tupleTy, {value, amount}, {value, amount},
+                               /*scalarArgs=*/0b10);
+    if (!result)
+      return rewriter.notifyMatchFailure(op, "no shift for this lane width");
+    rewriter.replaceOp(op, result);
     return success();
   }
 };
@@ -1969,204 +1938,123 @@ struct DivSIByPowerOfTwoToLVX : public OpConversionPattern<arith::DivSIOp> {
     unsigned units = tupleTy ? tupleWidth(tupleTy) : 0;
     if (!units)
       return rewriter.notifyMatchFailure(op, "vector shape has no register tuple");
-    unsigned bits = vecTy.getElementTypeBitWidth();
+    // A quad is the two halves, as the shifts are -- `srs*` has no
+    // composite.
     Value value = adaptor.getLhs();
-    if (units == 2) {
-      Value r = byWidthBinary<lvx::SrsbxOp, lvx::SrshoOp, lvx::SrswqOp,
-                              lvx::SrsdpOp>(bits, rewriter, loc, tupleTy, value,
-                                            amount);
-      if (!r)
-        return rewriter.notifyMatchFailure(op, "no srs for this lane width");
-      rewriter.replaceOp(op, r);
-      return success();
-    }
-    // A quad: the two halves, as the shifts do -- `srs*` has no composite.
-    Type pairTy = lvx::PairType::get(rewriter.getContext(), std::nullopt);
-    Value half[2];
-    for (unsigned k = 0; k != 2; ++k) {
-      half[k] = byWidthBinary<lvx::SrsbxOp, lvx::SrshoOp, lvx::SrswqOp,
-                              lvx::SrsdpOp>(bits, rewriter, loc, pairTy,
-                                            quadHalf(rewriter, loc, value, k),
-                                            amount);
-      if (!half[k])
-        return rewriter.notifyMatchFailure(op, "no srs for this lane width");
-    }
-    rewriter.replaceOpWithNewOp<lvx::ConcatOp>(op, tupleTy,
-                                               ValueRange{half[0], half[1]});
+    Value r = lowerLaneOp(rewriter, loc, "sdivpow2",
+                          vecTy.getElementTypeBitWidth(), tupleTy,
+                          {value, amount}, {value, amount},
+                          /*scalarArgs=*/0b10);
+    if (!r)
+      return rewriter.notifyMatchFailure(op, "no srs for this lane width");
+    rewriter.replaceOp(op, r);
     return success();
   }
 };
 
-// The tables. One line per source op: the pair ops by element width, then
-// the quad composites. `NoLaneOp` is a shape the ISA has not got.
-//
-//                                        i8         i16        i32        i64
-using VAddIToLVX = VectorBinaryToLVX<arith::AddIOp,
-    lvx::AddbxOp, lvx::AddhoOp, lvx::AddwqOp, lvx::AdddpOp,
-    lvx::AddbvOp, lvx::AddhxOp, lvx::AddwoOp, lvx::AdddqOp>;
-using VSubIToLVX = VectorBinaryToLVX<arith::SubIOp,
-    lvx::SbfbxOp, lvx::SbfhoOp, lvx::SbfwqOp, lvx::SbfdpOp,
-    lvx::SbfbvOp, lvx::SbfhxOp, lvx::SbfwoOp, lvx::SbfdqOp>;
-// No 8-bit multiply: only the widening `mulxbho`, which is another op.
-// `mulbx` arrived 2026-09-27 and the quad composites on 2026-10-12, so the
-// 256-bit shapes are one op again (§7's composite gap, closed for this
-// family).
-using VMulIToLVX = VectorBinaryToLVX<arith::MulIOp,
-    lvx::MulbxOp, lvx::MulhoOp, lvx::MulwqOp, lvx::MuldpOp,
-    lvx::MulbvOp, lvx::MulhxOp, lvx::MulwoOp, lvx::MuldqOp>;
-using VMinSIToLVX = VectorBinaryToLVX<arith::MinSIOp,
-    lvx::MinbxOp, lvx::MinhoOp, lvx::MinwqOp, lvx::MindpOp,
-    lvx::MinbvOp, lvx::MinhxOp, lvx::MinwoOp, lvx::MindqOp>;
-using VMaxSIToLVX = VectorBinaryToLVX<arith::MaxSIOp,
-    lvx::MaxbxOp, lvx::MaxhoOp, lvx::MaxwqOp, lvx::MaxdpOp,
-    lvx::MaxbvOp, lvx::MaxhxOp, lvx::MaxwoOp, lvx::MaxdqOp>;
-using VMinUIToLVX = VectorBinaryToLVX<arith::MinUIOp,
-    lvx::MinubxOp, lvx::MinuhoOp, lvx::MinuwqOp, lvx::MinudpOp,
-    lvx::MinubvOp, lvx::MinuhxOp, lvx::MinuwoOp, lvx::MinudqOp>;
-using VMaxUIToLVX = VectorBinaryToLVX<arith::MaxUIOp,
-    lvx::MaxubxOp, lvx::MaxuhoOp, lvx::MaxuwqOp, lvx::MaxudpOp,
-    lvx::MaxubvOp, lvx::MaxuhxOp, lvx::MaxuwoOp, lvx::MaxudqOp>;
-// The bitwise ops do not care where the lanes are: `andq`/`iorq`/`eorq` are
-// quadword-wide, so one op serves every element type -- and `ando`/`ioro`/
-// `eoro`, the composites added 2026-10-12, serve all four quad shapes the
-// same way.
-using VAndIToLVX = VectorBinaryToLVX<arith::AndIOp,
-    lvx::AndqOp, lvx::AndqOp, lvx::AndqOp, lvx::AndqOp,
-    lvx::AndoOp, lvx::AndoOp, lvx::AndoOp, lvx::AndoOp>;
-using VOrIToLVX = VectorBinaryToLVX<arith::OrIOp,
-    lvx::IorqOp, lvx::IorqOp, lvx::IorqOp, lvx::IorqOp,
-    lvx::IoroOp, lvx::IoroOp, lvx::IoroOp, lvx::IoroOp>;
-using VXOrIToLVX = VectorBinaryToLVX<arith::XOrIOp,
-    lvx::EorqOp, lvx::EorqOp, lvx::EorqOp, lvx::EorqOp,
-    lvx::EoroOp, lvx::EoroOp, lvx::EoroOp, lvx::EoroOp>;
-using VShLIToLVX = VectorShiftToLVX<arith::ShLIOp,
-    lvx::SllbxOp, lvx::SllhoOp, lvx::SllwqOp, lvx::SlldpOp,
-    lvx::SllbvOp, lvx::SllhxOp, lvx::SllwoOp, lvx::SlldqOp>;
-using VShRSIToLVX = VectorShiftToLVX<arith::ShRSIOp,
-    lvx::SrabxOp, lvx::SrahoOp, lvx::SrawqOp, lvx::SradpOp,
-    lvx::SrabvOp, lvx::SrahxOp, lvx::SrawoOp, lvx::SradqOp>;
-using VShRUIToLVX = VectorShiftToLVX<arith::ShRUIOp,
-    lvx::SrlbxOp, lvx::SrlhoOp, lvx::SrlwqOp, lvx::SrldpOp,
-    lvx::SrlbvOp, lvx::SrlhxOp, lvx::SrlwoOp, lvx::SrldqOp>;
-using VAbsIToLVX = VectorUnaryToLVX<math::AbsIOp,
-    lvx::AbsbxOp, lvx::AbshoOp, lvx::AbswqOp, lvx::AbsdpOp,
-    lvx::AbsbvOp, lvx::AbshxOp, lvx::AbswoOp, lvx::AbsdqOp>;
-// Bit-counting at every lane width, `bx` included since the ISA upgrade of
-// 2026-10-13 (`CLZBX`/`CTZBX`/`CBSBX`, which closed the last three class-D
-// rows of VectorCoverage.md §6's elementwise family), and the `bv` composites
-// a day later -- all three parts are `ALU_LITE`, so the two halves share a
-// bundle. The other three lane widths followed on 2026-10-14, from the audit
-// VectorCoverage.md §7 prescribes: `clzho`/`clzwq`/`clzdp` and their `ctz`
-// and `cbs` siblings were nobody's `part`, which is what a missing composite
-// looks like from the ISA's side. §6 could not see it -- it had no row for a
-// bit count at 256 bits other than the byte one.
-//
-// `CLSBX` came with them and is not here, for the reason the scalar `cls`
-// is not: counting leading *sign* bits has no MLIR op to match.
-using VCtlzToLVX = VectorUnaryToLVX<math::CountLeadingZerosOp,
-    lvx::ClzbxOp, lvx::ClzhoOp, lvx::ClzwqOp, lvx::ClzdpOp,
-    lvx::ClzbvOp, lvx::ClzhxOp, lvx::ClzwoOp, lvx::ClzdqOp>;
-using VCttzToLVX = VectorUnaryToLVX<math::CountTrailingZerosOp,
-    lvx::CtzbxOp, lvx::CtzhoOp, lvx::CtzwqOp, lvx::CtzdpOp,
-    lvx::CtzbvOp, lvx::CtzhxOp, lvx::CtzwoOp, lvx::CtzdqOp>;
-using VCtpopToLVX = VectorUnaryToLVX<math::CtPopOp,
-    lvx::CbsbxOp, lvx::CbshoOp, lvx::CbswqOp, lvx::CbsdpOp,
-    lvx::CbsbvOp, lvx::CbshxOp, lvx::CbswoOp, lvx::CbsdqOp>;
+// The source ops, by the operation they are on each lane. The op that
+// performs it at each lane width, and at each tuple width, is the table's.
+LVX_LANE_OPERATION(LaneAdd, "add");
+LVX_LANE_OPERATION(LaneSub, "sub");
+LVX_LANE_OPERATION(LaneMul, "mul");
+LVX_LANE_OPERATION(LaneSMin, "smin");
+LVX_LANE_OPERATION(LaneSMax, "smax");
+LVX_LANE_OPERATION(LaneUMin, "umin");
+LVX_LANE_OPERATION(LaneUMax, "umax");
+LVX_LANE_OPERATION(LaneAnd, "and");
+LVX_LANE_OPERATION(LaneOr, "or");
+LVX_LANE_OPERATION(LaneXor, "xor");
+LVX_LANE_OPERATION(LaneShl, "shl");
+LVX_LANE_OPERATION(LaneSra, "sra");
+LVX_LANE_OPERATION(LaneSrl, "srl");
+LVX_LANE_OPERATION(LaneAbs, "abs");
+LVX_LANE_OPERATION(LaneCtlz, "ctlz");
+LVX_LANE_OPERATION(LaneCttz, "cttz");
+LVX_LANE_OPERATION(LaneCtpop, "ctpop");
+LVX_LANE_OPERATION(LaneFAdd, "fadd");
+LVX_LANE_OPERATION(LaneFSub, "fsub");
+LVX_LANE_OPERATION(LaneFMul, "fmul");
+LVX_LANE_OPERATION(LaneFMinimum, "fminimum");
+LVX_LANE_OPERATION(LaneFMaximum, "fmaximum");
+LVX_LANE_OPERATION(LaneFMinNum, "fminnum");
+LVX_LANE_OPERATION(LaneFMaxNum, "fmaxnum");
+LVX_LANE_OPERATION(LaneFCopySign, "fcopysign");
+LVX_LANE_OPERATION(LaneFNeg, "fneg");
+LVX_LANE_OPERATION(LaneFAbs, "fabs");
+LVX_LANE_OPERATION(LaneFRound, "fround");
+LVX_LANE_OPERATION(LaneFSqrt, "fsqrt");
+
+using VAddIToLVX = VectorBinaryToLVX<arith::AddIOp, LaneAdd>;
+using VSubIToLVX = VectorBinaryToLVX<arith::SubIOp, LaneSub>;
+// No 8-bit multiply before 2026-09-27 (`mulbx`), only the widening
+// `mulxbho`, which is another op.
+using VMulIToLVX = VectorBinaryToLVX<arith::MulIOp, LaneMul>;
+using VMinSIToLVX = VectorBinaryToLVX<arith::MinSIOp, LaneSMin>;
+using VMaxSIToLVX = VectorBinaryToLVX<arith::MaxSIOp, LaneSMax>;
+using VMinUIToLVX = VectorBinaryToLVX<arith::MinUIOp, LaneUMin>;
+using VMaxUIToLVX = VectorBinaryToLVX<arith::MaxUIOp, LaneUMax>;
+using VAndIToLVX = VectorBinaryToLVX<arith::AndIOp, LaneAnd>;
+using VOrIToLVX = VectorBinaryToLVX<arith::OrIOp, LaneOr>;
+using VXOrIToLVX = VectorBinaryToLVX<arith::XOrIOp, LaneXor>;
+using VShLIToLVX = VectorShiftToLVX<arith::ShLIOp, LaneShl>;
+using VShRSIToLVX = VectorShiftToLVX<arith::ShRSIOp, LaneSra>;
+using VShRUIToLVX = VectorShiftToLVX<arith::ShRUIOp, LaneSrl>;
+using VAbsIToLVX = VectorUnaryToLVX<math::AbsIOp, LaneAbs>;
+// Bit-counting is at every lane width, `bx` included since 2026-10-13, and
+// every quad has its composite since 2026-10-14. `cls` (leading *sign*
+// bits) has a row and no MLIR op to match, as the scalar one has not.
+using VCtlzToLVX = VectorUnaryToLVX<math::CountLeadingZerosOp, LaneCtlz>;
+using VCttzToLVX = VectorUnaryToLVX<math::CountTrailingZerosOp, LaneCttz>;
+using VCtpopToLVX = VectorUnaryToLVX<math::CtPopOp, LaneCtpop>;
 
 // Float. There is no 8-bit float, and f16 (`ho`/`hx`) is out of scope for
-// now (VectorCoverage.md §1), but the ops are named here anyway: the type
+// now (VectorCoverage.md §1), but the table has its rows anyway: the type
 // converter decides what reaches them.
-using VAddFToLVX = VectorBinaryToLVX<arith::AddFOp,
-    NoLaneOp, lvx::FaddhoOp, lvx::FaddwqOp, lvx::FadddpOp,
-    NoLaneOp, lvx::FaddhxOp, lvx::FaddwoOp, lvx::FadddqOp>;
-using VSubFToLVX = VectorBinaryToLVX<arith::SubFOp,
-    NoLaneOp, lvx::FsbfhoOp, lvx::FsbfwqOp, lvx::FsbfdpOp,
-    NoLaneOp, lvx::FsbfhxOp, lvx::FsbfwoOp, lvx::FsbfdqOp>;
-using VMulFToLVX = VectorBinaryToLVX<arith::MulFOp,
-    NoLaneOp, lvx::FmulhoOp, lvx::FmulwqOp, lvx::FmuldpOp,
-    NoLaneOp, lvx::FmulhxOp, lvx::FmulwoOp, lvx::FmuldqOp>;
+using VAddFToLVX = VectorBinaryToLVX<arith::AddFOp, LaneFAdd>;
+using VSubFToLVX = VectorBinaryToLVX<arith::SubFOp, LaneFSub>;
+using VMulFToLVX = VectorBinaryToLVX<arith::MulFOp, LaneFMul>;
 // 754-2019 minimum/maximum (NaN propagating) and 754-2008 minNum/maxNum
 // (NaN returning the other operand) are different instructions, and pairing
 // them wrongly is invisible on non-NaN input -- see the min/max invariant in
-// the top-level CLAUDE.md.
-using VMinimumFToLVX = VectorBinaryToLVX<arith::MinimumFOp,
-    NoLaneOp, lvx::FminhoOp, lvx::FminwqOp, lvx::FmindpOp,
-    NoLaneOp, lvx::FminhxOp, lvx::FminwoOp, lvx::FmindqOp>;
-using VMaximumFToLVX = VectorBinaryToLVX<arith::MaximumFOp,
-    NoLaneOp, lvx::FmaxhoOp, lvx::FmaxwqOp, lvx::FmaxdpOp,
-    NoLaneOp, lvx::FmaxhxOp, lvx::FmaxwoOp, lvx::FmaxdqOp>;
-using VMinNumFToLVX = VectorBinaryToLVX<arith::MinNumFOp,
-    NoLaneOp, lvx::FminnhoOp, lvx::FminnwqOp, lvx::FminndpOp,
-    NoLaneOp, lvx::FminnhxOp, lvx::FminnwoOp, lvx::FminndqOp>;
-using VMaxNumFToLVX = VectorBinaryToLVX<arith::MaxNumFOp,
-    NoLaneOp, lvx::FmaxnhoOp, lvx::FmaxnwqOp, lvx::FmaxndpOp,
-    NoLaneOp, lvx::FmaxnhxOp, lvx::FmaxnwoOp, lvx::FmaxndqOp>;
-// `copysign` is `fsignc*` -- sign *transfer* -- at both widths, the quad
-// form being two pair-width ones in a bundle. The family letter is
-// load-bearing: `fsignm*` combines the two signs and `fsignn*` negates, so
-// either would compute the wrong thing silently. (Spelled `fsign*` and
-// `copysign*` before the 2026-10 ISA rename.)
-using VCopySignToLVX = VectorBinaryToLVX<math::CopySignOp,
-    NoLaneOp, lvx::FsignchoOp,   lvx::FsigncwqOp,   lvx::FsigncdpOp,
-    NoLaneOp, lvx::FsignchxOp, lvx::FsigncwoOp, lvx::FsigncdqOp>;
-using VNegFToLVX = VectorUnaryToLVX<arith::NegFOp,
-    NoLaneOp, lvx::FneghoOp, lvx::FnegwqOp, lvx::FnegdpOp,
-    NoLaneOp, lvx::FneghxOp, lvx::FnegwoOp, lvx::FnegdqOp>;
-using VAbsFToLVX = VectorUnaryToLVX<math::AbsFOp,
-    NoLaneOp, lvx::FabshoOp, lvx::FabswqOp, lvx::FabsdpOp,
-    NoLaneOp, lvx::FabshxOp, lvx::FabswoOp, lvx::FabsdqOp>;
-// The packed round-to-integral family (lvx-mds d7116fb, 2026-10-11) at every
-// lane shape the ISA has: `fround{ho,wq,dp}`, one instruction per 128 bits,
-// and a quad as two halves. FROUND and not FRINT for the reason the scalar
-// patterns give above -- these are exact operations and must not raise
-// inexact -- and the same five directions.
-//
-// Before these, a vectorized loop containing any of them did not lower at
-// all: §6's `math.floor`/`ceil`/`roundeven`/`trunc`/`round` rows were class D
-// at both f32x4 and f64x2, and ranked gap #5 ("SIMD `frint`", 8 rows).
-//
-// The quad column is `fround{wo,dq}`, the composites of 2026-10-12. There is
-// no `froundhx` record -- f16 is out of scope for the table (§1), so the ho
-// column has no quad twin and an f16x16 rounding is still two halves.
-using VRoundEvenToLVX = VectorUnaryModeToLVX<math::RoundEvenOp,
-    NoLaneOp, lvx::FroundhoOp, lvx::FroundwqOp, lvx::FrounddpOp,
-    NoLaneOp, NoLaneOp,        lvx::FroundwoOp, lvx::FrounddqOp, FloatMode::rn>;
-using VMathTruncToLVX = VectorUnaryModeToLVX<math::TruncOp,
-    NoLaneOp, lvx::FroundhoOp, lvx::FroundwqOp, lvx::FrounddpOp,
-    NoLaneOp, NoLaneOp,        lvx::FroundwoOp, lvx::FrounddqOp, FloatMode::rz>;
-using VFloorToLVX = VectorUnaryModeToLVX<math::FloorOp,
-    NoLaneOp, lvx::FroundhoOp, lvx::FroundwqOp, lvx::FrounddpOp,
-    NoLaneOp, NoLaneOp,        lvx::FroundwoOp, lvx::FrounddqOp, FloatMode::rd>;
-using VCeilToLVX = VectorUnaryModeToLVX<math::CeilOp,
-    NoLaneOp, lvx::FroundhoOp, lvx::FroundwqOp, lvx::FrounddpOp,
-    NoLaneOp, NoLaneOp,        lvx::FroundwoOp, lvx::FrounddqOp, FloatMode::ru>;
-using VRoundToLVX = VectorUnaryModeToLVX<math::RoundOp,
-    NoLaneOp, lvx::FroundhoOp, lvx::FroundwqOp, lvx::FrounddpOp,
-    NoLaneOp, NoLaneOp,        lvx::FroundwoOp, lvx::FrounddqOp, FloatMode::rm>;
-// `fsqrt{ho,wq,dp}` (same commit) is a *true* square root, correctly rounded
-// -- not the `fsrsr*` seed -- so `math.sqrt` lowers to it with nothing to
-// qualify: it is the exact answer `math.sqrt` asks for, in one ALU_FULL
-// instruction. It takes the CS rounding mode, which is the absent modifier,
-// so it goes through the no-mode template exactly as scalar `fsqrtd` does.
-//
+// the top-level CLAUDE.md. The table names them by ISD, so the pairing is
+// BehaviorShape.pm's to get right, from the SoftFloat helper each calls.
+using VMinimumFToLVX = VectorBinaryToLVX<arith::MinimumFOp, LaneFMinimum>;
+using VMaximumFToLVX = VectorBinaryToLVX<arith::MaximumFOp, LaneFMaximum>;
+using VMinNumFToLVX = VectorBinaryToLVX<arith::MinNumFOp, LaneFMinNum>;
+using VMaxNumFToLVX = VectorBinaryToLVX<arith::MaxNumFOp, LaneFMaxNum>;
+// `copysign` is `fsignc*`, sign *transfer*. The family letter is
+// load-bearing -- `fsignm*` multiplies the signs (`fmulsign`) and `fsignn*`
+// transfers the negated one (`fcopysignneg`) -- and reading it out of the
+// Behavior is what retires the hand-picked spelling that once said `fsign*`.
+using VCopySignToLVX = VectorBinaryToLVX<math::CopySignOp, LaneFCopySign>;
+using VNegFToLVX = VectorUnaryToLVX<arith::NegFOp, LaneFNeg>;
+using VAbsFToLVX = VectorUnaryToLVX<math::AbsFOp, LaneFAbs>;
+// The packed round-to-integral family (lvx-mds d7116fb, 2026-10-11).
+// FROUND and not FRINT for the reason the scalar patterns give above --
+// these are exact operations and must not raise inexact -- in the five
+// directions. There is no `froundhx` composite, so an f16x16 rounding is two
+// halves.
+using VRoundEvenToLVX = VectorUnaryToLVX<math::RoundEvenOp, LaneFRound,
+                                         int(FloatMode::rn)>;
+using VMathTruncToLVX = VectorUnaryToLVX<math::TruncOp, LaneFRound,
+                                         int(FloatMode::rz)>;
+using VFloorToLVX = VectorUnaryToLVX<math::FloorOp, LaneFRound,
+                                     int(FloatMode::rd)>;
+using VCeilToLVX = VectorUnaryToLVX<math::CeilOp, LaneFRound,
+                                    int(FloatMode::ru)>;
+using VRoundToLVX = VectorUnaryToLVX<math::RoundOp, LaneFRound,
+                                     int(FloatMode::rm)>;
+// `fsqrt{ho,wq,dp}` is a *true* square root, correctly rounded -- not the
+// `fsrsr*` seed -- under the CS rounding mode, which is the absent modifier.
 // `math.rsqrt` and `arith.divf` stay class D on purpose: LVX has no packed
-// divide, and `fsrec*`/`fsrsr*` are *estimates*, so lowering an exactly
-// rounded op to one would answer it with an approximation the source never
-// authorised (VectorCoverage.md §7, "SIMD `fdiv`/`fsqrt`"). That the f64
-// seeds now exist (FSRECDP/FSRSRDP, lvx-mds b267594) changes the sequence
-// available, not the question of whether to emit it unasked.
+// divide, and `fsrec*`/`fsrsr*` are *estimates* the source never authorised
+// (VectorCoverage.md §7).
 //
-// No quad composite, and this one is not an omission: `fsqrt*` is `ALU_FULL`
-// and a bundle has one full unit, so the two halves cannot issue together --
-// a composite asserts that they do, and `ALU_FULLx2` is a reservation no
-// bundle could satisfy. A 256-bit square root is two instructions in two
-// bundles, which is what §6 measures. (lvx-mds refuses the `split:` record
-// now; before that, the `static_assert` in LVXScheduling.h was what caught
-// it.) lvx-gcc has a 256-bit `fsqrtwo` *builtin* all the same: it expands to
-// two independent insns and gcc bundles them wherever they fit.
-using VSqrtToLVX = VectorUnaryToLVX<math::SqrtOp,
-    NoLaneOp, lvx::FsqrthoOp, lvx::FsqrtwqOp, lvx::FsqrtdpOp,
-    NoLaneOp, NoLaneOp,       NoLaneOp,       NoLaneOp>;
+// No quad composite, and not an omission: `fsqrt*` is `ALU_FULL` and a
+// bundle has one full unit, so the two halves cannot issue together -- a
+// composite asserts that they do. lvx-mds refuses the `split:` record, and
+// the table's row says `void`.
+using VSqrtToLVX = VectorUnaryToLVX<math::SqrtOp, LaneFSqrt>;
 
 //===----------------------------------------------------------------------===//
 // Masks: the vector compares write one, `blend` reads one.
@@ -3026,72 +2914,54 @@ using VExtFToLVX    = VectorWidenToLVX<arith::ExtFOp,
 //===----------------------------------------------------------------------===//
 
 /// The lane-parallel op of `kind` on two pairs, or null when the ISA has none
-/// at that lane width. The tables are the elementwise lowering's own.
+/// at that lane width. The table is the elementwise lowering's own.
 static Value reduceStep(ConversionPatternRewriter &rewriter, Location loc,
                         vector::CombiningKind kind, unsigned bits, bool isFloat,
                         Type pairTy, Value a, Value b) {
   using K = vector::CombiningKind;
+  StringRef operation;
   // `add` and `mul` name both families; the element type is what says which.
-  switch (kind) {
-  case K::ADD:
-    if (isFloat)
-      return byWidthBinary<NoLaneOp, lvx::FaddhoOp, lvx::FaddwqOp,
-                           lvx::FadddpOp>(bits, rewriter, loc, pairTy, a, b);
-    return byWidthBinary<lvx::AddbxOp, lvx::AddhoOp, lvx::AddwqOp,
-                         lvx::AdddpOp>(bits, rewriter, loc, pairTy, a, b);
-  case K::MUL:
-    if (isFloat)
-      return byWidthBinary<NoLaneOp, lvx::FmulhoOp, lvx::FmulwqOp,
-                           lvx::FmuldpOp>(bits, rewriter, loc, pairTy, a, b);
-    return byWidthBinary<NoLaneOp, lvx::MulhoOp, lvx::MulwqOp, lvx::MuldpOp>(
-        bits, rewriter, loc, pairTy, a, b);
-  case K::MINSI:
-    return byWidthBinary<lvx::MinbxOp, lvx::MinhoOp, lvx::MinwqOp,
-                         lvx::MindpOp>(bits, rewriter, loc, pairTy, a, b);
-  case K::MAXSI:
-    return byWidthBinary<lvx::MaxbxOp, lvx::MaxhoOp, lvx::MaxwqOp,
-                         lvx::MaxdpOp>(bits, rewriter, loc, pairTy, a, b);
-  case K::MINUI:
-    return byWidthBinary<lvx::MinubxOp, lvx::MinuhoOp, lvx::MinuwqOp,
-                         lvx::MinudpOp>(bits, rewriter, loc, pairTy, a, b);
-  case K::MAXUI:
-    return byWidthBinary<lvx::MaxubxOp, lvx::MaxuhoOp, lvx::MaxuwqOp,
-                         lvx::MaxudpOp>(bits, rewriter, loc, pairTy, a, b);
-  case K::AND:
-    return rewriter.create<lvx::AndqOp>(loc, pairTy, a, b);
-  case K::OR:
-    return rewriter.create<lvx::IorqOp>(loc, pairTy, a, b);
-  case K::XOR:
-    return rewriter.create<lvx::EorqOp>(loc, pairTy, a, b);
   // `minimumf`/`maximumf` propagate a NaN, `minnumf`/`maxnumf` return the
   // numeric operand -- the split the whole toolchain turns on (lvx-csw
-  // CLAUDE.md, "The min/max NaN split"). `fmin`/`fmax` are the propagating
-  // pair, `fminn`/`fmaxn` the numeric one.
-  case K::MINIMUMF:
-    return byWidthBinary<NoLaneOp, lvx::FminhoOp, lvx::FminwqOp,
-                         lvx::FmindpOp>(bits, rewriter, loc, pairTy, a, b);
-  case K::MAXIMUMF:
-    return byWidthBinary<NoLaneOp, lvx::FmaxhoOp, lvx::FmaxwqOp,
-                         lvx::FmaxdpOp>(bits, rewriter, loc, pairTy, a, b);
-  case K::MINNUMF:
-    return byWidthBinary<NoLaneOp, lvx::FminnhoOp, lvx::FminnwqOp,
-                         lvx::FminndpOp>(bits, rewriter, loc, pairTy, a, b);
-  case K::MAXNUMF:
-    return byWidthBinary<NoLaneOp, lvx::FmaxnhoOp, lvx::FmaxnwqOp,
-                         lvx::FmaxndpOp>(bits, rewriter, loc, pairTy, a, b);
+  // CLAUDE.md, "The min/max NaN split").
+  switch (kind) {
+  case K::ADD:      operation = isFloat ? "fadd" : "add"; break;
+  case K::MUL:      operation = isFloat ? "fmul" : "mul"; break;
+  case K::MINSI:    operation = "smin"; break;
+  case K::MAXSI:    operation = "smax"; break;
+  case K::MINUI:    operation = "umin"; break;
+  case K::MAXUI:    operation = "umax"; break;
+  case K::AND:      operation = "and"; break;
+  case K::OR:       operation = "or"; break;
+  case K::XOR:      operation = "xor"; break;
+  case K::MINIMUMF: operation = "fminimum"; break;
+  case K::MAXIMUMF: operation = "fmaximum"; break;
+  case K::MINNUMF:  operation = "fminnum"; break;
+  case K::MAXNUMF:  operation = "fmaxnum"; break;
   }
-  return {};
+  return lowerLaneOp(rewriter, loc, operation, bits, pairTy, {a, b}, {a, b});
 }
 
 /// `even<w>q(v, v)` / `odd<w>q(v, v)`: the even (resp. odd) lanes of the whole
-/// pair, in both of the result's units.
+/// pair, in both of the result's units. Shuffles, which the lane-op table
+/// does not name.
 static Value evenOdd(ConversionPatternRewriter &rewriter, Location loc,
                      unsigned bits, Type pairTy, Value v, bool odd) {
-  if (odd)
-    return byWidthBinary<lvx::OddbqOp, lvx::OddhqOp, lvx::OddwqOp,
-                         lvx::OdddqOp>(bits, rewriter, loc, pairTy, v, v);
-  return byWidthBinary<lvx::EvenbqOp, lvx::EvenhqOp, lvx::EvenwqOp,
-                       lvx::EvendqOp>(bits, rewriter, loc, pairTy, v, v);
+  switch (bits) {
+  case 8:
+    return odd ? rewriter.create<lvx::OddbqOp>(loc, pairTy, v, v).getResult()
+               : rewriter.create<lvx::EvenbqOp>(loc, pairTy, v, v).getResult();
+  case 16:
+    return odd ? rewriter.create<lvx::OddhqOp>(loc, pairTy, v, v).getResult()
+               : rewriter.create<lvx::EvenhqOp>(loc, pairTy, v, v).getResult();
+  case 32:
+    return odd ? rewriter.create<lvx::OddwqOp>(loc, pairTy, v, v).getResult()
+               : rewriter.create<lvx::EvenwqOp>(loc, pairTy, v, v).getResult();
+  case 64:
+    return odd ? rewriter.create<lvx::OdddqOp>(loc, pairTy, v, v).getResult()
+               : rewriter.create<lvx::EvendqOp>(loc, pairTy, v, v).getResult();
+  }
+  return {};
 }
 
 /// The scalar op of `kind` on two 64-bit registers, for the last step when

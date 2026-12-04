@@ -195,8 +195,9 @@ static bool isLoopTailMask(Value mask, lvx_scf::ForOp loop, int64_t step) {
     return false;
   auto floor = dyn_cast_or_null<IntegerAttr>(clamp.getSigned10());
   auto sub = clamp.getOperand().getDefiningOp<SbfdOp>();
-  return floor && floor.getValue().isZero() && sub && sub.getRhs() == iv &&
-         sameBound(sub.getLhs(), ub);
+  // `sbfd(iv, ub)` is ub - iv: sbf subtracts its first source.
+  return floor && floor.getValue().isZero() && sub && sub.getLhs() == iv &&
+         sameBound(sub.getRhs(), ub);
 }
 
 /// The mask of a masked access, or null.
@@ -1099,8 +1100,8 @@ LogicalResult PipelineBuilder::emitRuntime() {
 
   // --- The count, as SCFToCF computes LOOPDO's. A negative one exits at the
   // first test, which is `dlez` for that reason.
-  Value m = b.create<SbfdOp>(loc, t, loop.getUpperBound(),
-                             loop.getLowerBound());
+  Value m = b.create<SbfdOp>(loc, t, loop.getLowerBound(),
+                             loop.getUpperBound()); // ub - lb
   if (step != 1) {
     m = b.create<AdddImmOp>(loc, t, m, i64(step - 1));
     m = b.create<SrsdImmOp>(loc, t, m, i64(llvm::Log2_64(step)));

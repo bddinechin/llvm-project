@@ -201,7 +201,7 @@ lvx_func.func @taild_tail(%base: !lvx.reg<r0>) {
   %st = lvx.li 4 : index : !lvx.reg
   lvx_scf.for %lb : !lvx.reg to %ub : !lvx.reg step %st : !lvx.reg {
   ^bb0(%i: !lvx.reg):
-    %n = lvx.sbfd %ub, %i : (!lvx.reg, !lvx.reg) -> !lvx.reg
+    %n = lvx.sbfd %i, %ub : (!lvx.reg, !lvx.reg) -> !lvx.reg
     %c = lvx.maxd_i %n, 0 : i64 : (!lvx.reg) -> !lvx.reg
     %z = lvx.li 0 : i64 : !lvx.reg
     %m = lvx.taild v4 %z, %c : (!lvx.reg, !lvx.reg) -> !lvx.reg
@@ -224,7 +224,7 @@ lvx_func.func @taild_tail(%base: !lvx.reg<r0>) {
 // CHECK: lvx.taild v4 %{{[0-9]+}}, %{{[0-9]+}}
 lvx_func.func @taild_unproven_offset(%base: !lvx.reg<r0>, %off: !lvx.reg<r1>) {
   %ub = lvx.li 13 : index : !lvx.reg
-  %n = lvx.sbfd %ub, %off : (!lvx.reg, !lvx.reg<r1>) -> !lvx.reg
+  %n = lvx.sbfd %off, %ub : (!lvx.reg<r1>, !lvx.reg) -> !lvx.reg
   %c = lvx.maxd_i %n, 0 : i64 : (!lvx.reg) -> !lvx.reg
   %z = lvx.li 0 : i64 : !lvx.reg
   %m = lvx.taild v4 %z, %c : (!lvx.reg, !lvx.reg) -> !lvx.reg

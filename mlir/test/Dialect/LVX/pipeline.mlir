@@ -246,7 +246,7 @@ lvx_func.func @dates(%base: !lvx.reg<r0>) {
 // J = (M - 4) & 3 is 0, 1 or 2, and whose closing one falls into the main
 // drain. Every exit's drain stores exactly the iterations up to it.
 // CHECK-LABEL: lvx_func.func @dyn_deep
-// CHECK: %[[M:.*]] = lvx.sbfd %{{.*}}, %[[LO:[^ ]*]] :
+// CHECK: %[[M:.*]] = lvx.sbfd %[[LO:[^ ,]*]], %{{.*}} :
 // CHECK-NEXT: lvx_scf.loop token(%[[L:.*]]) {
 // CHECK-NEXT:   lvx_scf.if dlez %[[M]]
 // CHECK-NEXT:     lvx_scf.break [%[[L]]]

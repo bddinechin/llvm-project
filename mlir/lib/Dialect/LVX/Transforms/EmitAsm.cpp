@@ -269,29 +269,14 @@ private:
     return success();
   }
 
-  /// `SBFD`/`SBFW`/`FSBFD`/`FSBFW` are real "subtract FROM" opcodes: per
-  /// ground truth (lvx-mds Description.yml, "The %2 is subtracted from the
-  /// %3"), `mnemonic $rd = $rs1, $rs2` computes `$rs2 - $rs1`, the reverse
-  /// of every other binary op's `$rd = $rs1 op $rs2` reading -- confirmed
-  /// both from the spec text and empirically on real gem5 (a naive
-  /// `$rd = $rs1, $rs2` for `$rs1=5, $rs2=0` executes to -5, not 5).
-  /// `SbfdOp`/`SbfwOp`/`FsbfdOp`/`FsbfwOp`'s own `$lhs`/`$rhs` IR operands
-  /// keep the natural "result = lhs - rhs" meaning every caller already
-  /// assumes (arith.subi lowering, i1 sign-extension, the hardware-loop
-  /// trip-count computation in SCFToCF.cpp); this swaps the *printed*
-  /// operand order so the natural IR semantics survive translation to the
-  /// real "subtract from" encoding, rather than pushing the inversion onto
-  /// every call site.
-  LogicalResult emitBinarySubtractFrom(Operation *op, StringRef mnemonic) {
-    FailureOr<std::string> rd = reg(op->getResult(0));
-    FailureOr<std::string> rs1 = reg(op->getOperand(1));
-    FailureOr<std::string> rs2 = reg(op->getOperand(0));
-    if (failed(rd) || failed(rs1) || failed(rs2))
-      return failure();
-    os << "\t" << withModifiers(op, mnemonic) << " " << *rd << " = " << *rs1 << ", " << *rs2
-       << endOfOp();
-    return success();
-  }
+  // No subtract-from case: `sbf*`/`fsbf*` subtract their FIRST source from
+  // their SECOND (lvx-mds Description.yml, "The %2 is subtracted from the
+  // %3"), and since 2026-12-04 the dialect's operands are in that order too
+  // -- the machine description's, which every generated table indexes
+  // (LVXLaneOps.inc, LVXTiedOperands.inc) -- so they print as they stand.
+  // Until then the IR kept `lhs - rhs` and this file swapped thirteen named
+  // ops and every `sbf`-prefixed composite at print time, a hand-kept list
+  // the saturating `sbfs*`/`sbfus*` pairs were already missing from.
 
   LogicalResult emitTernary(Operation *op, StringRef mnemonic) {
     FailureOr<std::string> rd = reg(op->getResult(0));
@@ -669,9 +654,6 @@ private:
         .Case([&](FcompnhoOp op) { return emitCompare(op, "fcompnho", stringifyFloatComp(op.getFloatcomp())); })
         .Case([&](FcompnwqOp op) { return emitCompare(op, "fcompnwq", stringifyFloatComp(op.getFloatcomp())); })
         .Case([&](FcompndpOp op) { return emitCompare(op, "fcompndp", stringifyFloatComp(op.getFloatcomp())); })
-        // "Subtract FROM" opcodes: real hardware's operand order is the
-        // reverse of this dialect's `$lhs, $rhs` -- see
-        // emitBinarySubtractFrom's comment.
         .Case([&](Addx2dOp op) { return emitBinary(op, "addx2d"); })
         .Case([&](Addx2wOp op) { return emitBinary(op, "addx2w"); })
         .Case([&](Addx4dOp op) { return emitBinary(op, "addx4d"); })
@@ -684,19 +666,6 @@ private:
         .Case([&](Addx32wOp op) { return emitBinary(op, "addx32w"); })
         .Case([&](Addx64dOp op) { return emitBinary(op, "addx64d"); })
         .Case([&](Addx64wOp op) { return emitBinary(op, "addx64w"); })
-        .Case([&](SbfdOp op) { return emitBinarySubtractFrom(op, "sbfd"); })
-        .Case([&](SbfwOp op) { return emitBinarySubtractFrom(op, "sbfw"); })
-        .Case([&](FsbfdOp op) { return emitBinarySubtractFrom(op, "fsbfd"); })
-        .Case([&](FsbfwOp op) { return emitBinarySubtractFrom(op, "fsbfw"); })
-        // The lane-parallel ones reverse their operands for exactly the same
-        // reason, and getting it wrong is a wrong *number*, not a failure.
-        .Case([&](SbfbxOp op) { return emitBinarySubtractFrom(op, "sbfbx"); })
-        .Case([&](SbfhoOp op) { return emitBinarySubtractFrom(op, "sbfho"); })
-        .Case([&](SbfwqOp op) { return emitBinarySubtractFrom(op, "sbfwq"); })
-        .Case([&](SbfdpOp op) { return emitBinarySubtractFrom(op, "sbfdp"); })
-        .Case([&](FsbfhoOp op) { return emitBinarySubtractFrom(op, "fsbfho"); })
-        .Case([&](FsbfwqOp op) { return emitBinarySubtractFrom(op, "fsbfwq"); })
-        .Case([&](FsbfdpOp op) { return emitBinarySubtractFrom(op, "fsbfdp"); })
         // Predicated in-place move: operand #2 is tied to the result, see
         // emitCmove's comment.
         .Case([&](CmovedOp op) { return emitCmove(op, "cmoved"); })
@@ -728,17 +697,10 @@ private:
           // same arity rule as the instruction itself, with `reg` folding
           // the quads down to the part's pair.
           if (std::optional<Composite> composite = compositeOf(mnemonic)) {
-            // A composite of a "subtract from" instruction prints reversed
-            // like the instruction itself: `sbfwo` is two `sbfwq`, and
-            // emitByArity would print them in IR order.
-            bool subtractFrom = composite->part.starts_with("sbf") ||
-                                composite->part.starts_with("fsbf");
             for (unsigned k = 0; k != composite->parts; ++k) {
               compositePart = k;
               lastPart = k + 1 == composite->parts;
-              LogicalResult r =
-                  subtractFrom ? emitBinarySubtractFrom(op, composite->part)
-                               : emitByArity(op, composite->part);
+              LogicalResult r = emitByArity(op, composite->part);
               compositePart = std::nullopt;
               lastPart = true;
               if (failed(r))

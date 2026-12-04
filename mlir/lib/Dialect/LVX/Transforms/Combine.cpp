@@ -357,9 +357,11 @@ struct FoldSplatConstantIntoImmediate : public RewritePattern {
     // 32-bit lanes only (see above), and not an immediate form already.
     if (!mnemonic.ends_with("wq") || mnemonic.ends_with("_i"))
       return failure();
-    // `sbf`/`fsbf` are "subtract from": the printed operand order is reversed
-    // (EmitAsm's emitBinarySubtractFrom), so which side the immediate belongs
-    // on is not the IR's order and this fold would silently swap the operands.
+    // `sbf`/`fsbf` are "subtract from". Until 2026-12-04 the IR held their
+    // operands reversed from the instruction's and this fold would have
+    // swapped them silently; since then the IR is in the description's order
+    // and the fold would be positionally sound, but `sbfwq_i` (the constant
+    // minus a lane) is not measured, so it stays out.
     if (mnemonic.starts_with("sbf") || mnemonic.starts_with("fsbf"))
       return failure();
 
@@ -473,10 +475,9 @@ struct FoldTaildFromZeroBase : public OpRewritePattern<TaildOp> {
       return failure();
 
     // The bound must be the clamp over a subtraction. `lvx.sbfd(a, b)` is
-    // `a - b` in the dialect -- the emitter swaps the operands for the ISA's
-    // "the %2 is subtracted from the %3" order -- so the dimension is the
-    // left operand and the offset the right, as in the `arith.subi` it came
-    // from.
+    // `b - a`, the ISA's order (`sbf` subtracts its first source from its
+    // second), so the dimension is the right operand and the offset the
+    // left: `arith.subi %dim, %offset` became `lvx.sbfd %offset, %dim`.
     auto clamp = op.getRhs().getDefiningOp<MaxdImmOp>();
     if (!clamp)
       return failure();
@@ -490,7 +491,7 @@ struct FoldTaildFromZeroBase : public OpRewritePattern<TaildOp> {
     if (!sub)
       return failure();
 
-    Value dim = sub.getLhs(), offset = sub.getRhs();
+    Value dim = sub.getRhs(), offset = sub.getLhs();
     if (!isKnownNonNegative(dim) || !isKnownNonNegative(offset))
       return rewriter.notifyMatchFailure(
           op, "cannot prove the dimension and offset are non-negative");

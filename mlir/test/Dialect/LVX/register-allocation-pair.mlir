@@ -58,7 +58,7 @@ lvx_func.func @units(%a: !lvx.reg<r0>, %b: !lvx.reg<r1>) {
 // CHECK-LABEL: lvx_func.func @across_call
 // CHECK-NEXT: %0 = lvx.sp : !lvx.reg<r12>
 // CHECK-NEXT: %1 = lvx.li 32 : i64 : !lvx.reg<r61>
-// CHECK-NEXT: %2 = lvx.sbfd %0, %1 : (!lvx.reg<r12>, !lvx.reg<r61>) -> !lvx.reg<r12>
+// CHECK-NEXT: %2 = lvx.sbfd %1, %0 : (!lvx.reg<r61>, !lvx.reg<r12>) -> !lvx.reg<r12>
 // CHECK-NEXT: %3 = lvx.reg_live_in : !lvx.reg<ra>
 // CHECK-NEXT: %4 = lvx.get %3 : (!lvx.reg<ra>) -> !lvx.reg<r61>
 // CHECK-NEXT: lvx.sd %4, %2, 0 : i64 {lvx.frame} : (!lvx.reg<r61>, !lvx.reg<r12>)
@@ -95,7 +95,7 @@ lvx_func.func @across_call(%a: !lvx.reg<r0>) -> !lvx.reg<r0> {
 // CHECK-LABEL: lvx_func.func @mixed_pair
 // CHECK-NEXT: %0 = lvx.sp : !lvx.reg<r12>
 // CHECK-NEXT: %1 = lvx.li 32 : i64 : !lvx.reg<r61>
-// CHECK-NEXT: %2 = lvx.sbfd %0, %1 : (!lvx.reg<r12>, !lvx.reg<r61>) -> !lvx.reg<r12>
+// CHECK-NEXT: %2 = lvx.sbfd %1, %0 : (!lvx.reg<r61>, !lvx.reg<r12>) -> !lvx.reg<r12>
 // CHECK-NEXT: %3 = lvx.reg_live_in : !lvx.reg<r14>
 // CHECK-NEXT: lvx.sd %3, %2, 0 : i64 {lvx.frame} : (!lvx.reg<r14>, !lvx.reg<r12>)
 // CHECK-NEXT: %4 = lvx.reg_live_in : !lvx.reg<r18>

@@ -364,8 +364,8 @@ struct LVXUnrollPass : public lvx::impl::LVXUnrollPassBase<LVXUnrollPass> {
     // A run-time count: m = ceil((ub - lb) / step) as SCFToCF computes
     // LOOPDO's, and the unrolled loop runs m / u trips. `ub >= lb` is assumed,
     // as LOOPDO assumes it; `srsd` rounds toward zero, the least wrong if not.
-    Value m = b.create<SbfdOp>(loc, t, loop.getUpperBound(),
-                               loop.getLowerBound());
+    Value m = b.create<SbfdOp>(loc, t, loop.getLowerBound(),
+                               loop.getUpperBound()); // ub - lb
     if (step != 1) {
       m = b.create<AdddImmOp>(loc, t, m, i64(step - 1));
       m = b.create<SrsdImmOp>(loc, t, m, i64(llvm::Log2_64(step)));
@@ -385,7 +385,8 @@ struct LVXUnrollPass : public lvx::impl::LVXUnrollPassBase<LVXUnrollPass> {
       auto sb = b.create<lvx_scf::LoopOp>(loc, loop.getResultTypes());
       Value token = sb.getToken();
       OpBuilder sbb = OpBuilder::atBlockEnd(sb.getBody());
-      Value left = sbb.create<SbfdOp>(loc, t, loop.getUpperBound(), mid);
+      Value left =
+          sbb.create<SbfdOp>(loc, t, mid, loop.getUpperBound()); // ub - mid
       SmallVector<Value> carried(unrolled.getResults());
       for (unsigned j = 0; j + 1 < u; ++j) {
         Value test = addConstant(sbb, loc, left, -int64_t(j) * step);

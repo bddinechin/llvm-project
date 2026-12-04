@@ -1052,7 +1052,8 @@ static Value insertPrologueEpilogue(lvx_func::FuncOp func, unsigned frameSize,
   Value sp0 = builder.create<SpOp>(loc, r12Ty);
   Value off = builder.create<LiOp>(loc, raScratchTy,
                                    builder.getI64IntegerAttr(frameSize));
-  Value spBase = builder.create<SbfdOp>(loc, r12Ty, sp0, off);
+  // sp0 - frameSize: `sbfd` subtracts its first source from its second.
+  Value spBase = builder.create<SbfdOp>(loc, r12Ty, off, sp0);
 
   if (raOffset) {
     auto raOffsetAttr = builder.getI64IntegerAttr(*raOffset);

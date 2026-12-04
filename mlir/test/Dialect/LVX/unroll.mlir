@@ -43,7 +43,7 @@
 
 // LOOP-LABEL: lvx_func.func @runtime
 // LOOP: %[[N:.*]] = lvx.mv %arg1
-// LOOP: %[[M:.*]] = lvx.sbfd %[[N]]
+// LOOP: %[[M:.*]] = lvx.sbfd %{{.*}}, %[[N]]
 // LOOP: %[[Q:.*]] = lvx.srsd_i %[[M]], 2
 // LOOP: %[[SPAN:.*]] = lvx.slld_i %[[Q]], 2
 // LOOP: %[[MID:.*]] = lvx.addd %{{.*}}, %[[SPAN]]

@@ -18,7 +18,7 @@
 // CHECK-NEXT: %1 = lvx.li 10 : i64 : !lvx.reg<r2>
 // CHECK-NEXT: %2 = lvx.li 1 : i64 : !lvx.reg<r3>
 // CHECK-NEXT: %3 = lvx.li 0 : i64 : !lvx.reg<r4>
-// CHECK-NEXT: %4 = lvx.sbfd %1, %0 : (!lvx.reg<r2>, !lvx.reg<r1>) -> !lvx.reg<r61>
+// CHECK-NEXT: %4 = lvx.sbfd %0, %1 : (!lvx.reg<r1>, !lvx.reg<r2>) -> !lvx.reg<r61>
 // CHECK-NEXT: lvx_cf.loopdo %4 : !lvx.reg<r61>, ^bb1(%0, %3 : !lvx.reg<r1>, !lvx.reg<r4>), ^bb2(%3 : !lvx.reg<r4>)
 // CHECK-NEXT: ^bb1(%5: !lvx.reg<r1>, %6: !lvx.reg<r4>):  // pred: ^bb0
 // CHECK-NEXT: %7 = lvx.addd %6, %arg0 : (!lvx.reg<r4>, !lvx.reg<r0>) -> !lvx.reg<r4>
@@ -56,7 +56,7 @@ lvx_func.func @loop(%a: !lvx.reg<r0>) -> !lvx.reg<r0> {
 // CHECK-NEXT: %1 = lvx.li 10 : i64 : !lvx.reg<r2>
 // CHECK-NEXT: %2 = lvx.li 2 : i64 : !lvx.reg<r3>
 // CHECK-NEXT: %3 = lvx.li 0 : i64 : !lvx.reg<r4>
-// CHECK-NEXT: %4 = lvx.sbfd %1, %0 : (!lvx.reg<r2>, !lvx.reg<r1>) -> !lvx.reg<r61>
+// CHECK-NEXT: %4 = lvx.sbfd %0, %1 : (!lvx.reg<r1>, !lvx.reg<r2>) -> !lvx.reg<r61>
 // CHECK-NEXT: %5 = lvx.addd_i %4, 1 : i64 : (!lvx.reg<r61>) -> !lvx.reg<r61>
 // CHECK-NEXT: %6 = lvx.srsd_i %5, 1 : i64 : (!lvx.reg<r61>) -> !lvx.reg<r61>
 // CHECK-NEXT: lvx_cf.loopdo %6 : !lvx.reg<r61>, ^bb1(%0, %3 : !lvx.reg<r1>, !lvx.reg<r4>), ^bb2(%3 : !lvx.reg<r4>)
@@ -158,7 +158,7 @@ lvx_func.func @loop_step3(%a: !lvx.reg<r0>) -> !lvx.reg<r0> {
 // CHECK-NEXT: %7 = lvx.compd lt %5, %1 : (!lvx.reg<r4>, !lvx.reg<r1>) -> !lvx.reg<r61>
 // CHECK-NEXT: lvx_cf.cond_br wnez %7 : !lvx.reg<r61>, ^bb2(%5, %6 : !lvx.reg<r4>, !lvx.reg<r3>), ^bb5(%6 : !lvx.reg<r3>)
 // CHECK-NEXT: ^bb2(%8: !lvx.reg<r4>, %9: !lvx.reg<r3>):  // pred: ^bb1
-// CHECK-NEXT: %10 = lvx.sbfd %1, %0 : (!lvx.reg<r1>, !lvx.reg<r0>) -> !lvx.reg<r61>
+// CHECK-NEXT: %10 = lvx.sbfd %0, %1 : (!lvx.reg<r0>, !lvx.reg<r1>) -> !lvx.reg<r61>
 // CHECK-NEXT: %11 = lvx.mv %0 : (!lvx.reg<r0>) -> !lvx.reg<r5>
 // CHECK-NEXT: lvx_cf.loopdo %10 : !lvx.reg<r61>, ^bb3(%11, %9 : !lvx.reg<r5>, !lvx.reg<r3>), ^bb4(%9 : !lvx.reg<r3>)
 // CHECK-NEXT: ^bb3(%12: !lvx.reg<r5>, %13: !lvx.reg<r3>):  // pred: ^bb2
@@ -251,7 +251,7 @@ lvx_func.func @nested(%a: !lvx.reg<r0>) -> !lvx.reg<r0> {
 // CHECK-NEXT: %10 = lvx.li 10 : i64 : !lvx.reg<r5>
 // CHECK-NEXT: %11 = lvx.li 1 : i64 : !lvx.reg<r6>
 // CHECK-NEXT: %12 = lvx.mv %8 : (!lvx.reg<r3>) -> !lvx.reg<r7>
-// CHECK-NEXT: %13 = lvx.sbfd %10, %9 : (!lvx.reg<r5>, !lvx.reg<r4>) -> !lvx.reg<r61>
+// CHECK-NEXT: %13 = lvx.sbfd %9, %10 : (!lvx.reg<r4>, !lvx.reg<r5>) -> !lvx.reg<r61>
 // CHECK-NEXT: lvx_cf.loopdo %13 : !lvx.reg<r61>, ^bb3(%9, %8 : !lvx.reg<r4>, !lvx.reg<r3>), ^bb4(%8 : !lvx.reg<r3>)
 // CHECK-NEXT: ^bb3(%14: !lvx.reg<r4>, %15: !lvx.reg<r3>):  // pred: ^bb2
 // CHECK-NEXT: %16 = lvx.addd %15, %14 : (!lvx.reg<r3>, !lvx.reg<r4>) -> !lvx.reg<r3>
@@ -309,7 +309,7 @@ lvx_func.func @nested_combined_accumulator(%a: !lvx.reg<r0>) -> !lvx.reg<r0> {
 // CHECK-NEXT: %1 = lvx.li 10 : i64 : !lvx.reg<r1>
 // CHECK-NEXT: %2 = lvx.li 1 : i64 : !lvx.reg<r2>
 // CHECK-NEXT: %3 = lvx.li 0 : i64 : !lvx.reg<r3>
-// CHECK-NEXT: %4 = lvx.sbfd %1, %0 : (!lvx.reg<r1>, !lvx.reg<r0>) -> !lvx.reg<r61>
+// CHECK-NEXT: %4 = lvx.sbfd %0, %1 : (!lvx.reg<r0>, !lvx.reg<r1>) -> !lvx.reg<r61>
 // CHECK-NEXT: lvx_cf.loopdo %4 : !lvx.reg<r61>, ^bb1(%0, %3 : !lvx.reg<r0>, !lvx.reg<r3>), ^bb2(%3 : !lvx.reg<r3>)
 // CHECK-NEXT: ^bb1(%5: !lvx.reg<r0>, %6: !lvx.reg<r3>):  // pred: ^bb0
 // CHECK-NEXT: %7 = lvx.mv %5 : (!lvx.reg<r0>) -> !lvx.reg<r4>

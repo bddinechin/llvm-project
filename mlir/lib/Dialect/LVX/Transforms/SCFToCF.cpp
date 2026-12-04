@@ -142,8 +142,9 @@ static void lowerForHardware(lvx_scf::ForOp forOp, int64_t step) {
   // `srsd` is simply the least wrong of the three when it does not hold.
   // `ub == lb` gives zero, which LOOPDO skips: it is zero-safe, unlike
   // KVX's (docs/SoftwarePipelining.md §6).
-  Value trip = builder.create<SbfdOp>(loc, tripTy, forOp.getUpperBound(),
-                                      forOp.getLowerBound());
+  // `sbfd lb, ub` is ub - lb: sbf subtracts its first source.
+  Value trip = builder.create<SbfdOp>(loc, tripTy, forOp.getLowerBound(),
+                                      forOp.getUpperBound());
   if (step != 1) {
     auto i64 = builder.getI64Type();
     trip = builder.create<AdddImmOp>(

@@ -36,7 +36,7 @@ lvx_func.func @runtime(%base: !lvx.reg<r0>, %n: !lvx.reg<r1>) {
   %z = lvx.li 0 : i64 : !lvx.reg
   lvx_scf.for %lo : !lvx.reg to %n : !lvx.reg<r1> step %st : !lvx.reg {
   ^bb0(%i: !lvx.reg):
-    %d = lvx.sbfd %n, %i {lvx.stage = 0 : i64} : (!lvx.reg<r1>, !lvx.reg) -> !lvx.reg
+    %d = lvx.sbfd %i, %n {lvx.stage = 0 : i64} : (!lvx.reg, !lvx.reg<r1>) -> !lvx.reg
     %c = lvx.maxd_i %d, 0 : i64 {lvx.stage = 0 : i64} : (!lvx.reg) -> !lvx.reg
     %t = lvx.taild v4 %z, %c {lvx.stage = 0 : i64} : (!lvx.reg, !lvx.reg) -> !lvx.reg
     %m = lvx.extb4d %t {lvx.stage = 0 : i64} : (!lvx.reg) -> !lvx.reg
@@ -152,7 +152,7 @@ lvx_func.func @otherbound(%base: !lvx.reg<r0>, %n: !lvx.reg<r1>, %b: !lvx.reg<r2
 // CHECK-NEXT: } {lvx.kernel_period = 1 : i64}
 // CHECK-NEXT: lvx.sq
 // CHECK-NEXT: %[[IV:.*]] = lvx.addd_i
-// CHECK-NEXT: lvx.sbfd %{{.*}}, %[[IV]]
+// CHECK-NEXT: lvx.sbfd %[[IV]], %{{.*}}
 // CHECK-NEXT: lvx.maxd_i
 // CHECK-NEXT: lvx.taild
 lvx_func.func @split(%base: !lvx.reg<r0>, %n: !lvx.reg<r1>) {
@@ -161,7 +161,7 @@ lvx_func.func @split(%base: !lvx.reg<r0>, %n: !lvx.reg<r1>) {
   %z = lvx.li 0 : i64 : !lvx.reg
   lvx_scf.for %lo : !lvx.reg to %n : !lvx.reg<r1> step %st : !lvx.reg {
   ^bb0(%i: !lvx.reg):
-    %d = lvx.sbfd %n, %i {lvx.stage = 0 : i64} : (!lvx.reg<r1>, !lvx.reg) -> !lvx.reg
+    %d = lvx.sbfd %i, %n {lvx.stage = 0 : i64} : (!lvx.reg, !lvx.reg<r1>) -> !lvx.reg
     %c = lvx.maxd_i %d, 0 : i64 {lvx.stage = 1 : i64} : (!lvx.reg) -> !lvx.reg
     %t = lvx.taild v4 %z, %c {lvx.stage = 1 : i64} : (!lvx.reg, !lvx.reg) -> !lvx.reg
     %m = lvx.extb4d %t {lvx.stage = 1 : i64} : (!lvx.reg) -> !lvx.reg
