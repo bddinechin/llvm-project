@@ -367,8 +367,13 @@ LVXTargetLowering::LVXTargetLowering(const TargetMachine &TM,
   // __int128 reached isel as SELECT_CC and failed ("Cannot select: i128 =
   // select_cc"), which validation/tests/micro/cmove128.c found.
   setOperationAction(ISD::SELECT_CC, MVT::i128, Expand);
-  // and at 256 bits, where the select becomes two CMOVEQs over the halves.
-  setOperationAction(ISD::SELECT_CC, MVT::v4i64, Expand);
+  // And for every vector result: SELECT_CC's action is read off the RESULT
+  // type (LegalizeDAG), and a vector chosen by a scalar compare is no
+  // different -- SETCC, then the SELECT. At 256 bits the select becomes two
+  // CMOVEQs over the halves. Only v4i64 was listed until 2026-12-04, so a
+  // `c ? v2f64 : v2f64' reached isel as SELECT_CC (SIMDe's minnm, set_lane).
+  for (MVT VT : MVT::fixedlen_vector_valuetypes())
+    setOperationAction(ISD::SELECT_CC, VT, Expand);
 
   // A 128-bit COMPARISON is COMPQ, one instruction, and the patterns for all
   // twelve relations are in LVXInstrInfo.td -- so Legal, explicitly, because
@@ -381,10 +386,13 @@ LVXTargetLowering::LVXTargetLowering(const TargetMachine &TM,
   // it. i128 being a legal type is why nothing else caught it -- where the type
   // is illegal the legalizer splits the comparison itself.
   setOperationAction(ISD::SETCC, MVT::i128, Legal);
-  // BR_CC's action is read off the COMPARED type, so this is the same
-  // comparison again in branch form. Expand turns it into BRCOND of the SETCC
-  // above: there is no 128-bit compare-and-branch, so the boolean COMPQ
-  // produces is what the branch tests.
+  // BR_CC's action is read off the COMPARED type. There is no 128-bit
+  // compare-and-branch, so it stays Expand, which keeps DAGCombine from
+  // folding BRCOND(SETCC i128) into one: the branch tests the boolean COMPQ
+  // produces. (Expand does not lower a BR_CC on its own -- the generic
+  // expansion only rewrites an illegal condition code -- so a BR_CC on i128
+  // must never be formed. DAGCombiner::visitBR_CC used to form one, from a
+  // branch on two truncated i128 values; it now falls back to BRCOND there.)
   setOperationAction(ISD::BR_CC, MVT::i128, Expand);
 
   // The bit-counting family has no 128-bit instruction (the quadword ALU is
@@ -643,6 +651,12 @@ LVXTargetLowering::LVXTargetLowering(const TargetMachine &TM,
   // compare-exchange is lock-free. Ordering is carried by fences around a
   // monotonic access (shouldInsertFencesForAtomic), exactly as lvx-gcc's
   // lvx_emit_pre_barrier/lvx_emit_post_barrier place them.
+  // Thread-local storage: local-exec, $r13 plus the symbol's @tlsle offset,
+  // selected in LVXDAGToDAGISel. Custom only so that -femulated-tls can take
+  // the generic __emutls_get_address route instead; otherwise the node is
+  // left as it is.
+  setOperationAction(ISD::GlobalTLSAddress, MVT::i64, Custom);
+
   setMaxAtomicSizeInBitsSupported(128);
   setMinCmpXchgSizeInBits(8);
 
@@ -845,6 +859,10 @@ SDValue LVXTargetLowering::LowerOperation(SDValue Op,
     return lowerBuildVectorPacked(Op, DAG);
   case ISD::EXTRACT_VECTOR_ELT:
     return lowerExtractLane(Op, DAG);
+  case ISD::GlobalTLSAddress:
+    if (DAG.getTarget().useEmulatedTLS())
+      return LowerToTLSEmulatedModel(cast<GlobalAddressSDNode>(Op), DAG);
+    return Op;
   default:
     llvm_unreachable(
         "Unimplemented operation in LVXTargetLowering::LowerOperation");

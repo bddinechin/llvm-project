@@ -1,7 +1,10 @@
 #include "LVXInstPrinter.h"
 #include "LVXMCTargetDesc.h"
+#include "LVXBaseInfo.h"
 #include "TargetInfo/LVXTargetInfo.h"
 #include "llvm/MC/MCAsmInfoELF.h"
+#include "llvm/MC/MCExpr.h"
+#include "llvm/Support/raw_ostream.h"
 #include "llvm/MC/MCInstPrinter.h"
 #include "llvm/MC/MCInstrInfo.h"
 #include "llvm/MC/MCRegisterInfo.h"
@@ -44,6 +47,22 @@ public:
     // AsmPrinter pass inline asm through verbatim; with the default it
     // asks for the target's asm parser and aborts when there is none.
     UseIntegratedAssembler = false;
+  }
+
+  // @tlsle(sym), the one relocation operator the back end emits. A constant
+  // offset is added outside it, @tlsle(arr)+24, the way lvx-gcc prints it.
+  void printSpecifierExpr(raw_ostream &OS,
+                          const MCSpecifierExpr &Expr) const override {
+    switch (Expr.getSpecifier()) {
+    case LVX::S_TLSLE:
+      OS << "@tlsle(";
+      printExpr(OS, *Expr.getSubExpr());
+      OS << ')';
+      return;
+    default:
+      printExpr(OS, *Expr.getSubExpr());
+      return;
+    }
   }
 };
 } // end anonymous namespace

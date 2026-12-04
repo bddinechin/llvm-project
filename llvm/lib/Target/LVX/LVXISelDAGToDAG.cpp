@@ -14,6 +14,7 @@
 #include "LVXInstrInfo.h"
 #include "LVXRegisterInfo.h"
 #include "LVXSubtarget.h"
+#include "MCTargetDesc/LVXBaseInfo.h"
 #include "llvm/CodeGen/SelectionDAGISel.h"
 #include "llvm/CodeGen/SelectionDAGNodes.h"
 #include "llvm/Support/MathExtras.h"
@@ -870,6 +871,23 @@ void LVXDAGToDAGISel::Select(SDNode *N) {
     SDValue Sym = CurDAG->getTargetGlobalAddress(GA->getGlobal(), DL, MVT::i64,
                                                  GA->getOffset());
     SDNode *Res = CurDAG->getMachineNode(LVX::MAKED_DWI_Y, DL, MVT::i64, Sym);
+    ReplaceNode(N, Res);
+    return;
+  }
+
+  // ISD::GlobalTLSAddress -> $r13 + @tlsle(sym), LVX's one TLS model
+  // (local-exec; see LVXMCTargetDesc.h). Every model the IR asks for comes
+  // here: a bare-metal program is one statically linked module, so even an
+  // extern TLS variable's offset from the thread pointer is a link-time
+  // constant, and lvx-gcc emits @tlsle for those too. The relocation is
+  // signed 32-bit, hence the .S form of ADDD.
+  if (N->getOpcode() == ISD::GlobalTLSAddress) {
+    auto *GA = cast<GlobalAddressSDNode>(N);
+    SDValue Sym = CurDAG->getTargetGlobalAddress(
+        GA->getGlobal(), DL, MVT::i64, GA->getOffset(), LVXII::MO_TLSLE);
+    SDValue TP = CurDAG->getRegister(LVX::R13, MVT::i64);
+    SDNode *Res =
+        CurDAG->getMachineNode(LVX::ADDD_DWRR0_S, DL, MVT::i64, TP, Sym);
     ReplaceNode(N, Res);
     return;
   }

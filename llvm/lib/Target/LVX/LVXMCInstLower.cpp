@@ -7,6 +7,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "LVXMCInstLower.h"
+#include "MCTargetDesc/LVXBaseInfo.h"
 
 #include "llvm/CodeGen/AsmPrinter.h"
 #include "llvm/CodeGen/MachineBasicBlock.h"
@@ -35,6 +36,8 @@ LVXMCInstLower::GetExternalSymbolSymbol(const MachineOperand &MO) const {
 MCOperand LVXMCInstLower::LowerSymbolOperand(const MachineOperand &MO,
                                              MCSymbol *Sym) const {
   const MCExpr *Expr = MCSymbolRefExpr::create(Sym, Ctx);
+  if (MO.getTargetFlags() == LVXII::MO_TLSLE)
+    Expr = MCSpecifierExpr::create(Expr, LVX::S_TLSLE, Ctx);
   if (MO.getOffset())
     Expr = MCBinaryExpr::createAdd(
         Expr, MCConstantExpr::create(MO.getOffset(), Ctx), Ctx);

@@ -703,6 +703,17 @@ defm : SelectPat<f16>;
 def : Pat<(select i64:$rZ, i128:$rO, i128:$rMsrc),
           (CMOVEQ_QCMWRR i128:$rMsrc, i64:$rZ, i128:$rO, 5 /* .dnez */)>;
 
+// The 128-bit VECTOR select on a scalar condition is the same CMOVEQ: GPR128V
+// is GPR128's registers under the vector types, so only the class changes.
+// Missing until 2026-12-04 -- `c ? v2f64 : v2f64' could not be selected
+// (SIMDe's minnm and set_lane), the lane-wise blend being for a lane MASK.
+foreach vt = [v2i64, v2f64, v4i32, v8i16, v16i8] in
+def : Pat<(vt (select i64:$rZ, vt:$then, vt:$else)),
+          (COPY_TO_REGCLASS
+             (CMOVEQ_QCMWRR (COPY_TO_REGCLASS vt:$else, GPR128), i64:$rZ,
+                            (COPY_TO_REGCLASS vt:$then, GPR128), 5 /* .dnez */),
+             GPR128V)>;
+
 // At 256 bits, two CMOVEQs over the halves on the same condition -- there is no
 // 256-bit conditional move. sub_pair_hi is the architectural LOW 128 bits and
 // sub_pair_lo the HIGH ones: the names say which register pair of the quad,
@@ -1101,6 +1112,11 @@ def : Pat<(f64 (fpextend f16:$rZ)),
           (FWIDENWD_FDWIDEN (FWIDENHW_FWWIDEN f16:$rZ, 0), 0)>;
 def : Pat<(f16 (fpround f64:$rZ)),
           (FNARROWWH_FHWR (FNARROWDW_FWWR f64:$rZ, 7), 7)>;
+
+// Byte swap: SBMM8D, the 8x8 bit-matrix multiply, with the anti-diagonal
+// byte matrix -- one ALU_TINY instruction, the one lvx-gcc emits. The i16 and
+// i32 swaps are promoted to this and shifted down by the type legalizer.
+def : Pat<(i64 (bswap GPR:$x)), (SBMM8D_DBMWRI_Y GPR:$x, 0x0102040810204080)>;
 
 //===----------------------------------------------------------------------===//
 // Atomics

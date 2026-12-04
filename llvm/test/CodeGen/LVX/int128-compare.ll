@@ -104,3 +104,24 @@ define i64 @clz(i128 %a) {
   %t = trunc i128 %r to i64
   ret i64 %t
 }
+
+; A branch on two truncated i128 values whose dropped bits are equal: DAGCombine
+; simplified the BR_CC's compare to the i128 sources and built a BR_CC on i128,
+; which the legalizer cannot expand ("Can't legalize BR_CC with legal
+; condition!", SIMDe's *_lane tests). It now branches on the COMPQ instead.
+; CHECK-LABEL: brtrunc:
+; CHECK:       compq
+; CHECK:       cb
+define i32 @brtrunc(i128 %a, i128 %b) {
+entry:
+  %ah = lshr i128 %a, 64
+  %at = trunc nuw i128 %ah to i64
+  %bh = lshr i128 %b, 64
+  %bt = trunc nuw i128 %bh to i64
+  %c = icmp eq i64 %at, %bt
+  br i1 %c, label %t, label %e
+t:
+  ret i32 0
+e:
+  ret i32 1
+}

@@ -20731,11 +20731,21 @@ SDValue DAGCombiner::visitBR_CC(SDNode *N) {
   if (Simp.getNode()) AddToWorklist(Simp.getNode());
 
   // fold to a simpler setcc
-  if (Simp.getNode() && Simp.getOpcode() == ISD::SETCC)
+  if (Simp.getNode() && Simp.getOpcode() == ISD::SETCC) {
+    // SimplifySetCC may change the compared type (a compare of two truncates
+    // becomes a compare of their wider sources). A BR_CC on a LEGAL type
+    // whose BR_CC is not legal cannot be legalized -- the BR_CC expansion only
+    // rewrites illegal condition codes -- so branch on the SETCC there.
+    EVT SimpVT = Simp.getOperand(0).getValueType();
+    if (SimpVT != CondLHS.getValueType() && TLI.isTypeLegal(SimpVT) &&
+        !TLI.isOperationLegalOrCustom(ISD::BR_CC, SimpVT))
+      return DAG.getNode(ISD::BRCOND, SDLoc(N), MVT::Other, N->getOperand(0),
+                         Simp, N->getOperand(4));
     return DAG.getNode(ISD::BR_CC, SDLoc(N), MVT::Other,
                        N->getOperand(0), Simp.getOperand(2),
                        Simp.getOperand(0), Simp.getOperand(1),
                        N->getOperand(4));
+  }
 
   return SDValue();
 }
