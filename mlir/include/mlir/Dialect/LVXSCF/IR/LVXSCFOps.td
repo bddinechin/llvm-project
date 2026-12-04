@@ -168,7 +168,13 @@ def LVXSCF_LoopOp : LVXSCF_Op<"loop", [RecursiveMemoryEffects]> {
   }];
 }
 
-def LVXSCF_BreakOp : LVXSCF_Op<"break", [Pure, Terminator]> {
+// Not `Pure`: a break transfers control, and with `Pure` an `lvx_scf.if`
+// holding only a break has no effect at all as far as MLIR can tell, so
+// `isOpTriviallyDead` holds of it and the greedy rewrite driver and CSE both
+// delete the exit -- which is what `-lvx-unroll`'s superblock remainder,
+// the first code to clean up after building exits, ran into. Without the
+// trait the break has unknown effects and its `if` stays.
+def LVXSCF_BreakOp : LVXSCF_Op<"break", [Terminator]> {
   let summary = "leave the `lvx_scf.loop` that `token` names, with `args`";
   let description = [{
     Ends a loop's body, or an `lvx_scf.if` region inside it, at any depth:
