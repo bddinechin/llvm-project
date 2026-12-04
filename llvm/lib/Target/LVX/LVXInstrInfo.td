@@ -197,6 +197,7 @@ include "LVXInstrEncodings.td"
 //===----------------------------------------------------------------------===//
 
 include "LVXSchedule.td"
+include "LVXScheduleSMS.td"
 
 //===----------------------------------------------------------------------===//
 // COPYD: synthetic register-to-register copy, per lvx_Synthetic.yml

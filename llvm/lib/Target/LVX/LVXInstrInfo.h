@@ -131,6 +131,11 @@ public:
   // per-opcode table and these read it. A true dependence costs w - r
   // bundles, at least one; an opcode the table has no row for (a pseudo, a
   // hand-written def) keeps the generic answer.
+  // Software pipelining (MachinePipeliner, -lvx-pipeliner): a single-block
+  // loop closed by a compare-and-branch whose operands are not PHIs.
+  std::unique_ptr<PipelinerLoopInfo>
+  analyzeLoopForPipelining(MachineBasicBlock *LoopBB) const override;
+
   std::optional<unsigned> getOperandLatency(const InstrItineraryData *ItinData,
                                             const MachineInstr &DefMI,
                                             unsigned DefIdx,

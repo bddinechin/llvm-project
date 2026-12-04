@@ -643,3 +643,210 @@ unsigned LVXInstrInfo::getInstrLatency(const InstrItineraryData *ItinData,
                                         : 1);
   return Lat;
 }
+
+//===----------------------------------------------------------------------===//
+// Software pipelining
+//===----------------------------------------------------------------------===//
+
+namespace {
+// The loop is closed by one compare-and-branch: cb.<cond> $rZ or
+// ccb.<cmp> $rZ, $rY. Its condition, as analyzeBranch gives it, is
+// {opcode, condition code, $rZ[, $rY]}, normalized here to "exit the loop".
+//
+// For the modulo-variable-expansion expander (-pipeliner-mve-cg), which
+// unrolls the kernel instead of rotating registers through copies -- a copy is
+// a read, and reading a load still in flight stalls an in-order LVX -- the
+// tested register must also be a counter: C = ADDD P, imm with
+// P = PHI(Init, C), the branch testing C (and, for ccb, something defined
+// outside the loop). That is what lets the remaining trip count be tested
+// ahead of time, by cloning the update.
+class LVXPipelinerLoopInfo : public TargetInstrInfo::PipelinerLoopInfo {
+  MachineFunction *MF;
+  const TargetInstrInfo *TII;
+  MachineRegisterInfo &MRI;
+  const MachineInstr *LHS;
+  const MachineInstr *RHS;
+  SmallVector<MachineOperand, 4> Cond; // exit condition
+  // MVE: the counter update, the index of the tested operand in Cond (2 or
+  // 3), and the counter's initial value. Update is null when the loop does
+  // not have the counter shape.
+  MachineInstr *Update = nullptr;
+  unsigned CounterIdx = 0;
+  Register Init;
+
+public:
+  LVXPipelinerLoopInfo(MachineFunction *MF, const MachineInstr *LHS,
+                       const MachineInstr *RHS,
+                       const SmallVectorImpl<MachineOperand> &Cond,
+                       MachineInstr *Update, unsigned CounterIdx, Register Init)
+      : MF(MF), TII(MF->getSubtarget().getInstrInfo()), MRI(MF->getRegInfo()),
+        LHS(LHS), RHS(RHS), Cond(Cond.begin(), Cond.end()), Update(Update),
+        CounterIdx(CounterIdx), Init(Init) {}
+
+  bool shouldIgnoreForPipelining(const MachineInstr *MI) const override {
+    return (LHS && MI == LHS) || (RHS && MI == RHS);
+  }
+
+  std::optional<bool> createTripCountGreaterCondition(
+      int TC, MachineBasicBlock &MBB,
+      SmallVectorImpl<MachineOperand> &CondParam) override {
+    CondParam = Cond;
+    return {};
+  }
+
+  void setPreheader(MachineBasicBlock *NewPreheader) override {}
+  void adjustTripCount(int TripCountAdjust) override {}
+
+  bool isMVEExpanderSupported() override { return Update != nullptr; }
+
+  void createRemainingIterationsGreaterCondition(
+      int TC, MachineBasicBlock &MBB, SmallVectorImpl<MachineOperand> &CondOut,
+      DenseMap<MachineInstr *, MachineInstr *> &LastStage0Insts) override;
+
+private:
+  // Materialize the exit test on Counter as a 0/1 register.
+  Register emitExitTest(MachineBasicBlock &MBB, Register Counter) const;
+  // Counter after one more update.
+  Register emitUpdate(MachineBasicBlock &MBB, Register Counter) const;
+};
+} // namespace
+
+Register LVXPipelinerLoopInfo::emitUpdate(MachineBasicBlock &MBB,
+                                          Register Counter) const {
+  MachineInstr *NewMI = MF->CloneMachineInstr(Update);
+  Register Def = MRI.createVirtualRegister(&LVX::GPRRegClass);
+  NewMI->getOperand(0).setReg(Def);
+  NewMI->getOperand(1).setReg(Counter);
+  MBB.insert(MBB.end(), NewMI);
+  return Def;
+}
+
+Register LVXPipelinerLoopInfo::emitExitTest(MachineBasicBlock &MBB,
+                                            Register Counter) const {
+  DebugLoc DL = Update->getDebugLoc();
+  Register Def = MRI.createVirtualRegister(&LVX::GPRRegClass);
+  unsigned Opc = Cond[0].getImm();
+  unsigned Code = Cond[1].getImm();
+  bool Word = Code & 8;
+  if (Opc == LVX::CCB_CCB || Opc == LVX::CCBX_CCB_X) {
+    // ccbcomp's low three bits are intcomp's 0..7; bit 3 is the word form.
+    Register Z = CounterIdx == 2 ? Counter : Cond[2].getReg();
+    Register Y = CounterIdx == 3 ? Counter : Cond[3].getReg();
+    BuildMI(MBB, MBB.end(), DL,
+            TII->get(Word ? LVX::COMPW_WCWRR : LVX::COMPD_DCWRR), Def)
+        .addReg(Z).addReg(Y).addImm(Code & 7);
+    return Def;
+  }
+  // bcucond against zero: ltz gez lez gtz eqz nez odd even.
+  static const int64_t IntComp[8] = {0 /*lt*/, 1 /*ge*/, 8 /*le*/, 9 /*gt*/,
+                                     4 /*eq*/, 5 /*ne*/, 6 /*any*/, 7 /*none*/};
+  int64_t Imm = (Code & 7) >= 6 ? 1 : 0;
+  // odd/even are 64-bit tests of the low bit, whatever "Word" would say.
+  bool UseWord = Word && (Code & 7) < 6;
+  BuildMI(MBB, MBB.end(), DL,
+          TII->get(UseWord ? LVX::COMPW_WCWRR_W : LVX::COMPD_DCWRR_W), Def)
+      .addReg(Counter).addImm(Imm).addImm(IntComp[Code & 7]);
+  return Def;
+}
+
+// Branch to "greater" iff none of the next TC+1 exit tests holds: the test
+// of the counter value the last stage-0 iteration compared (or, ahead of the
+// prologue, the first value the loop will compare), then of TC more updates.
+void LVXPipelinerLoopInfo::createRemainingIterationsGreaterCondition(
+    int TC, MachineBasicBlock &MBB, SmallVectorImpl<MachineOperand> &CondOut,
+    DenseMap<MachineInstr *, MachineInstr *> &LastStage0Insts) {
+  Register Counter;
+  if (LastStage0Insts.empty())
+    Counter = emitUpdate(MBB, Init);
+  else
+    Counter = LastStage0Insts[Update]->getOperand(0).getReg();
+
+  Register Acc;
+  for (int I = 0; I <= TC; ++I) {
+    Register T = emitExitTest(MBB, Counter);
+    if (Acc) {
+      Register NewAcc = MRI.createVirtualRegister(&LVX::GPRRegClass);
+      BuildMI(MBB, MBB.end(), Update->getDebugLoc(),
+              TII->get(LVX::IORD_DWRR0), NewAcc)
+          .addReg(Acc).addReg(T);
+      Acc = NewAcc;
+    } else {
+      Acc = T;
+    }
+    if (I != TC)
+      Counter = emitUpdate(MBB, Counter);
+  }
+
+  // "cb.deqz Acc": no exit among them.
+  CondOut.clear();
+  CondOut.push_back(MachineOperand::CreateImm(LVX::CB_CB));
+  CondOut.push_back(MachineOperand::CreateImm(4 /*deqz*/));
+  CondOut.push_back(MachineOperand::CreateReg(Acc, false));
+}
+
+std::unique_ptr<TargetInstrInfo::PipelinerLoopInfo>
+LVXInstrInfo::analyzeLoopForPipelining(MachineBasicBlock *LoopBB) const {
+  MachineBasicBlock *TBB = nullptr, *FBB = nullptr;
+  SmallVector<MachineOperand, 4> Cond;
+  if (analyzeBranch(*LoopBB, TBB, FBB, Cond, /*AllowModify=*/false))
+    return nullptr;
+  if (FBB == nullptr || (TBB == LoopBB && FBB == LoopBB))
+    return nullptr;
+  if (TBB == LoopBB)
+    reverseBranchCondition(Cond);
+
+  MachineFunction *MF = LoopBB->getParent();
+  const MachineRegisterInfo &MRI = MF->getRegInfo();
+  auto FindRegDef = [&MRI](const MachineOperand &Op) -> MachineInstr * {
+    if (!Op.isReg() || !Op.getReg().isVirtual())
+      return nullptr;
+    return MRI.getVRegDef(Op.getReg());
+  };
+  MachineInstr *LHS = FindRegDef(Cond[2]);
+  MachineInstr *RHS = Cond.size() > 3 ? FindRegDef(Cond[3]) : nullptr;
+  if ((LHS && LHS->isPHI()) || (RHS && RHS->isPHI()))
+    return nullptr;
+
+  // The counter shape, for MVE.
+  MachineInstr *Update = nullptr;
+  unsigned CounterIdx = 0;
+  Register Init;
+  auto IsCounter = [&](MachineInstr *Def, MachineInstr *Other) {
+    if (!Def || Def->getParent() != LoopBB)
+      return false;
+    if (Other && Other->getParent() == LoopBB)
+      return false;
+    unsigned Opc = Def->getOpcode();
+    if (Opc != LVX::ADDD_DWRI &&
+        Opc != LVX::ADDD_DWRI_Y)
+      return false;
+    MachineInstr *Phi = FindRegDef(Def->getOperand(1));
+    if (!Phi || !Phi->isPHI() || Phi->getParent() != LoopBB ||
+        Phi->getNumOperands() != 5)
+      return false;
+    Register Back = Def->getOperand(0).getReg();
+    for (unsigned I = 1; I < 5; I += 2) {
+      if (Phi->getOperand(I + 1).getMBB() == LoopBB) {
+        if (Phi->getOperand(I).getReg() != Back)
+          return false;
+      } else {
+        Init = Phi->getOperand(I).getReg();
+      }
+    }
+    // The update must be the only in-loop reader of the PHI.
+    for (const MachineInstr &U : MRI.use_instructions(Phi->getOperand(0).getReg()))
+      if (&U != Def)
+        return false;
+    return Init.isValid();
+  };
+  if (IsCounter(LHS, RHS)) {
+    Update = LHS;
+    CounterIdx = 2;
+  } else if (IsCounter(RHS, LHS)) {
+    Update = RHS;
+    CounterIdx = 3;
+  }
+
+  return std::make_unique<LVXPipelinerLoopInfo>(MF, LHS, RHS, Cond, Update,
+                                                CounterIdx, Init);
+}

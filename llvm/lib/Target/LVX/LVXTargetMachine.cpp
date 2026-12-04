@@ -14,6 +14,7 @@
 #include "TargetInfo/LVXTargetInfo.h"
 #include "llvm/CodeGen/TargetLoweringObjectFileImpl.h"
 #include "llvm/CodeGen/Passes.h"
+#include "llvm/Support/CommandLine.h"
 #include "llvm/CodeGen/TargetPassConfig.h"
 #include "llvm/MC/TargetRegistry.h"
 
@@ -52,6 +53,10 @@ LVXTargetMachine::LVXTargetMachine(
 }
 
 namespace {
+static cl::opt<bool>
+    EnableLVXPipeliner("lvx-pipeliner", cl::init(false), cl::Hidden,
+                       cl::desc("Software-pipeline loops (MachinePipeliner)"));
+
 class LVXPassConfig : public TargetPassConfig {
 public:
   LVXPassConfig(LVXTargetMachine &TM, PassManagerBase &PM)
@@ -68,6 +73,13 @@ public:
   void addIRPasses() override {
     addPass(createAtomicExpandLegacyPass());
     TargetPassConfig::addIRPasses();
+  }
+
+  // Swing modulo scheduling, before register allocation. Off by default
+  // while it is measured (-lvx-pipeliner).
+  void addPreRegAlloc() override {
+    if (EnableLVXPipeliner && getOptLevel() != CodeGenOptLevel::None)
+      addPass(&MachinePipelinerID);
   }
 
   bool addInstSelector() override {

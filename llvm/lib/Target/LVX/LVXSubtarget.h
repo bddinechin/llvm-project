@@ -94,6 +94,10 @@ public:
   // cycles, with this -3.8% cycles and -2.4% static bundles.
   bool enableMachineScheduler() const override { return true; }
 
+  // The MachinePipeliner counts processor resources (LVXScheduleSMS.td)
+  // rather than walking a DFA: LVX has none.
+  bool useDFAforSMS() const override { return false; }
+
 private:
   LVXInstrInfo InstrInfo;
   InstrItineraryData InstrItins;
