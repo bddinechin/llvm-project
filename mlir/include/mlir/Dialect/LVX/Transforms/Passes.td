@@ -393,6 +393,59 @@ def LVXDecomposedPipelinePass
   ];
 }
 
+def LVXUnrollPass : Pass<"lvx-unroll", "::mlir::lvx_func::FuncOp"> {
+  let summary = "Unroll innermost loops before software pipelining";
+  let description = [{
+    Unrolls each innermost `lvx_scf.for` by a power of two, before
+    `-lvx-modulo-schedule`, for the two reasons lvx-csw/docs/
+    lvx-mlir-unrolling.md gives: a ResMII that is fractional -- six TINY
+    operations against an availability of four leave a quarter of a bundle
+    idle every iteration, which two copies recover -- and adjacent stride-one
+    accesses that a later step coalesces into their wider forms.
+
+    `factor` = 0 (the default) chooses: the loop is unrolled by 2, 4, ... up
+    to `max-factor`, each candidate's modulo scheduling problem is built
+    exactly as `-lvx-modulo-schedule` will build it, and the factor whose
+    max(RecMII, ResMII) per original iteration is lowest wins, the smaller
+    factor on a tie; 1 when nothing beats the loop as it is. A nonzero
+    `factor` forces it, wherever the loop allows.
+
+    The copies are chained through the iter_args. Copy k reads the induction
+    plus k * step, and the `addd`-immediate that is goes through the address
+    arithmetic into the access's displacement wherever the result fits the
+    10-bit form, so the copies share their address registers and the unrolled
+    body pays for one induction, not k. The remainder: with a constant trip
+    count, trip mod factor straight-line copies after the loop; with a
+    run-time one, by `remainder`. `loop` (the default) keeps the original
+    loop as the remainder loop, marked `lvx.unroll_remainder` and left alone
+    by the pipeliner. `superblock` expands the remainder into factor - 1
+    copies of the body in one `lvx_scf.loop`, copy j behind a `dlez` exit on
+    ub - (mid + j * step): one block with forward exits, for the acyclic
+    scheduler. `lvx.safelen` s becomes floor(s / factor), the IVDEP sentinel
+    kept and a result below 2 dropped (memory aliasing
+    note, section 5.1).
+  }];
+  let options = [
+    Option<"factor", "factor", "unsigned", /*default=*/"0",
+           "Unroll by this power of two; 0 chooses from the modulo "
+           "scheduling bounds">,
+    Option<"maxFactor", "max-factor", "unsigned", /*default=*/"4",
+           "The largest factor `factor` = 0 tries">,
+    Option<"maxOps", "max-ops", "unsigned", /*default=*/"256",
+           "No unrolled body larger than this many operations">,
+    Option<"remainder", "remainder", "std::string", /*default=*/"\"loop\"",
+           "A run-time count's remainder: `loop`, the original loop marked "
+           "lvx.unroll_remainder, or `superblock`, factor - 1 copies of the "
+           "body in one lvx_scf.loop, each behind its exit test">,
+    Option<"addressAnalysis", "address-analysis", "bool",
+           /*default=*/"true",
+           "Build the candidates' problems with the address analysis, as "
+           "-lvx-modulo-schedule does by default">,
+  ];
+  let dependentDialects = ["::mlir::lvx::LVXDialect",
+                           "::mlir::lvx_scf::LVXSCFDialect"];
+}
+
 def LVXModuloSchedulePass
     : Pass<"lvx-modulo-schedule", "::mlir::lvx_func::FuncOp"> {
   let summary = "Modulo-schedule innermost loops with a chosen engine";

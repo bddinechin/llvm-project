@@ -77,6 +77,10 @@ constexpr llvm::StringLiteral kKernelDateAttr = "lvx.kernel_date";
 constexpr llvm::StringLiteral kSafelenAttr = "lvx.safelen";
 /// No backward dependence at any distance: `#pragma GCC ivdep`'s INT_MAX.
 constexpr int64_t kIvdepSafelen = 2147483647;
+/// On a loop: the remainder loop of a loop `-lvx-unroll` unrolled with a
+/// run-time trip count, fewer trips than the factor. Not worth pipelining,
+/// and not pipelined.
+constexpr llvm::StringLiteral kUnrollRemainderAttr = "lvx.unroll_remainder";
 /// The farthest memory arc carried as an arc; GCC's LVX_LMS_MAX_DELTA.
 constexpr int64_t kMaxMemoryDistance = 8;
 

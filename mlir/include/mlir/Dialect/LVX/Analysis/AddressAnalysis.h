@@ -107,6 +107,15 @@ std::optional<int64_t> collisionDistance(const AffineAddress &a,
 /// from LVXMemoryAccess.inc's address roles; null for anything else.
 Value baseOf(Operation *op);
 
+/// A base + immediate displacement access: the operand holding the base and
+/// the name of the attribute holding the displacement. What an `addd`-
+/// immediate on the base can be folded into (`-lvx-unroll`).
+struct Displacement {
+  OpOperand *base;
+  StringRef attr;
+};
+std::optional<Displacement> displacementOf(Operation *op);
+
 /// The loop's trip count when its bounds and step are constants.
 std::optional<int64_t> constantTripCount(lvx_scf::ForOp loop);
 

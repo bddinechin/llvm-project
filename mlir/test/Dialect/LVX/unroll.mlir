@@ -1,0 +1,181 @@
+// -lvx-unroll (lvx-csw/docs/lvx-mlir-unrolling.md): the factor chosen from
+// the modulo scheduling bounds, the copies' induction folded into the
+// displacements, the remainder of a constant and of a run-time trip count,
+// and lvx.safelen divided by the factor.
+//
+// RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-unroll))' | FileCheck %s --check-prefix=AUTO
+// RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-unroll{factor=4}))' | FileCheck %s --check-prefix=LOOP
+// RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-unroll{factor=4 remainder=superblock}))' | FileCheck %s --check-prefix=SB
+
+// AUTO-LABEL: lvx_func.func @saxpy
+// AUTO: %[[STEP:.*]] = lvx.li 2 : i64
+// AUTO: lvx_scf.for %{{.*}} to %{{.*}} step %[[STEP]]
+// AUTO: %[[PX:.*]] = lvx.addx4d
+// AUTO: lvx.lwz %[[PX]], 0
+// AUTO: %[[PY:.*]] = lvx.addx4d
+// AUTO: lvx.lwz %[[PY]], 0
+// AUTO: lvx.sw %{{.*}}, %[[PY]], 0
+// AUTO-NOT: lvx.addx4d
+// AUTO: lvx.lwz %[[PX]], 4
+// AUTO: lvx.lwz %[[PY]], 4
+// AUTO: lvx.sw %{{.*}}, %[[PY]], 4
+// AUTO-NEXT: {{^ *}$}}
+
+// AUTO-LABEL: lvx_func.func @whole
+// AUTO: %[[ONE:.*]] = lvx.li 1 : i64
+// AUTO: lvx_scf.for %{{.*}} step %[[ONE]]
+// AUTO-COUNT-1: lvx.ld
+// AUTO: lvx_func.return
+
+// 63 by 4: 15 trips to 60, then 60, 61 and 62 in straight line.
+// LOOP-LABEL: lvx_func.func @constant_remainder
+// LOOP: %[[END:.*]] = lvx.li 60 : i64
+// LOOP: %[[FOUR:.*]] = lvx.li 4 : i64
+// LOOP: %[[SUM:.*]] = lvx_scf.for %{{.*}} to %[[END]] : !lvx.reg step %[[FOUR]]
+// LOOP-COUNT-4: lvx.ld
+// LOOP: lvx_scf.yield
+// LOOP: lvx.li 60 : i64
+// LOOP: lvx.addd %[[SUM]]
+// LOOP: lvx.li 61 : i64
+// LOOP: lvx.li 62 : i64
+// LOOP-NOT: lvx.li 63
+// LOOP: lvx_func.return
+
+// LOOP-LABEL: lvx_func.func @runtime
+// LOOP: %[[N:.*]] = lvx.mv %arg1
+// LOOP: %[[M:.*]] = lvx.sbfd %[[N]]
+// LOOP: %[[Q:.*]] = lvx.srsd_i %[[M]], 2
+// LOOP: %[[SPAN:.*]] = lvx.slld_i %[[Q]], 2
+// LOOP: %[[MID:.*]] = lvx.addd %{{.*}}, %[[SPAN]]
+// LOOP: %[[MAIN:.*]] = lvx_scf.for %{{.*}} to %[[MID]]
+// LOOP-COUNT-4: lvx.ld
+// LOOP: lvx_scf.for %[[MID]] : !lvx.reg to %[[N]] : !lvx.reg step %{{.*}} iter_args(%[[MAIN]])
+// LOOP-COUNT-1: lvx.ld
+// LOOP: } {lvx.unroll_remainder}
+
+// The remainder as a superblock: three copies, copy j behind a dlez exit on
+// n - mid - j, each exit leaving with the sum so far.
+// SB-LABEL: lvx_func.func @runtime
+// SB: %[[MAIN:.*]] = lvx_scf.for
+// SB-NOT: lvx.unroll_remainder
+// SB: lvx_scf.loop token(%[[L:.*]]) -> (!lvx.reg) {
+// SB: %[[LEFT:.*]] = lvx.sbfd
+// SB: lvx_scf.if dlez %[[LEFT]]
+// SB-NEXT: lvx_scf.break [%[[L]]] %[[MAIN]]
+// SB: %[[S0:.*]] = lvx.addd %[[MAIN]]
+// SB: %[[LEFT1:.*]] = lvx.addd_i %[[LEFT]], -1
+// SB: lvx_scf.if dlez %[[LEFT1]]
+// SB-NEXT: lvx_scf.break [%[[L]]] %[[S0]]
+// SB: %[[S1:.*]] = lvx.addd %[[S0]]
+// SB: %[[LEFT2:.*]] = lvx.addd_i %[[LEFT]], -2
+// SB: lvx_scf.if dlez %[[LEFT2]]
+// SB-NEXT: lvx_scf.break [%[[L]]] %[[S1]]
+// SB: %[[S2:.*]] = lvx.addd %[[S1]]
+// SB: lvx_scf.break [%[[L]]] %[[S2]]
+
+// LOOP-LABEL: lvx_func.func @safelen
+// LOOP: {lvx.safelen = 2 : i64}
+// LOOP: {lvx.safelen = 2147483647 : i64}
+// LOOP-NOT: lvx.safelen
+// LOOP: lvx_func.return
+
+// SAXPY: three accesses against two LSUs, ResMII 2 for 1.5 bundles of
+// work; two copies are three bundles, so `factor` = 0 picks 2. The two
+// copies share their address registers, the second at displacement 4.
+lvx_func.func @saxpy(%x: !lvx.reg<r0>, %y: !lvx.reg<r1>, %a: !lvx.reg<r2>) {
+  %lo = lvx.li 0 : i64 : !lvx.reg
+  %hi = lvx.li 64 : i64 : !lvx.reg
+  %st = lvx.li 1 : i64 : !lvx.reg
+  lvx_scf.for %lo : !lvx.reg to %hi : !lvx.reg step %st : !lvx.reg {
+  ^bb0(%i: !lvx.reg):
+    %px = lvx.addx4d %i, %x : (!lvx.reg, !lvx.reg<r0>) -> !lvx.reg
+    %vx = lvx.lwz %px, 0 : i64 {lvx.object = array<i64: 0, 0>} : (!lvx.reg) -> !lvx.reg
+    %py = lvx.addx4d %i, %y : (!lvx.reg, !lvx.reg<r1>) -> !lvx.reg
+    %vy = lvx.lwz %py, 0 : i64 {lvx.object = array<i64: 1, 1>} : (!lvx.reg) -> !lvx.reg
+    %r = lvx.ffmaw %a, %vx, %vy : (!lvx.reg<r2>, !lvx.reg, !lvx.reg) -> !lvx.reg
+    lvx.sw %r, %py, 0 : i64 {lvx.object = array<i64: 1, 1>} : (!lvx.reg, !lvx.reg)
+    lvx_scf.yield
+  }
+  lvx_func.return
+}
+
+// One load and one store against two LSUs: ResMII 1 is already whole, and
+// no factor beats it, so the loop stays as it is.
+lvx_func.func @whole(%x: !lvx.reg<r0>) {
+  %lo = lvx.li 0 : i64 : !lvx.reg
+  %hi = lvx.li 64 : i64 : !lvx.reg
+  %st = lvx.li 1 : i64 : !lvx.reg
+  lvx_scf.for %lo : !lvx.reg to %hi : !lvx.reg step %st : !lvx.reg {
+  ^bb0(%i: !lvx.reg):
+    %p = lvx.addx8d %i, %x : (!lvx.reg, !lvx.reg<r0>) -> !lvx.reg
+    %v = lvx.ld %p, 0 : i64 : (!lvx.reg) -> !lvx.reg
+    %s = lvx.addd %v, %v : (!lvx.reg, !lvx.reg) -> !lvx.reg
+    lvx.sd %s, %p, 0 : i64 : (!lvx.reg, !lvx.reg)
+    lvx_scf.yield
+  }
+  lvx_func.return
+}
+
+// A carried sum over 63 elements by 2: 31 trips of two copies, then the
+// 63rd element in straight line at index 62, reading the loop's result.
+lvx_func.func @constant_remainder(%x: !lvx.reg<r0>) -> !lvx.reg<r0> {
+  %lo = lvx.li 0 : i64 : !lvx.reg
+  %hi = lvx.li 63 : i64 : !lvx.reg
+  %st = lvx.li 1 : i64 : !lvx.reg
+  %z = lvx.li 0 : i64 : !lvx.reg
+  %r = lvx_scf.for %lo : !lvx.reg to %hi : !lvx.reg step %st : !lvx.reg iter_args(%z) : (!lvx.reg) -> (!lvx.reg) {
+  ^bb0(%i: !lvx.reg, %acc: !lvx.reg):
+    %p = lvx.addx8d %i, %x : (!lvx.reg, !lvx.reg<r0>) -> !lvx.reg
+    %v = lvx.ld %p, 0 : i64 : (!lvx.reg) -> !lvx.reg
+    %s = lvx.addd %acc, %v : (!lvx.reg, !lvx.reg) -> !lvx.reg
+    lvx_scf.yield %s : !lvx.reg
+  }
+  %o = lvx.mv %r : (!lvx.reg) -> !lvx.reg<r0>
+  lvx_func.return %o : !lvx.reg<r0>
+}
+
+// The same sum over a run-time count, by 4.
+lvx_func.func @runtime(%x: !lvx.reg<r0>, %n: !lvx.reg<r1>) -> !lvx.reg<r0> {
+  %lo = lvx.li 0 : i64 : !lvx.reg
+  %hi = lvx.mv %n : (!lvx.reg<r1>) -> !lvx.reg
+  %st = lvx.li 1 : i64 : !lvx.reg
+  %z = lvx.li 0 : i64 : !lvx.reg
+  %r = lvx_scf.for %lo : !lvx.reg to %hi : !lvx.reg step %st : !lvx.reg iter_args(%z) : (!lvx.reg) -> (!lvx.reg) {
+  ^bb0(%i: !lvx.reg, %acc: !lvx.reg):
+    %p = lvx.addx8d %i, %x : (!lvx.reg, !lvx.reg<r0>) -> !lvx.reg
+    %v = lvx.ld %p, 0 : i64 : (!lvx.reg) -> !lvx.reg
+    %s = lvx.addd %acc, %v : (!lvx.reg, !lvx.reg) -> !lvx.reg
+    lvx_scf.yield %s : !lvx.reg
+  }
+  %o = lvx.mv %r : (!lvx.reg) -> !lvx.reg<r0>
+  lvx_func.return %o : !lvx.reg<r0>
+}
+
+// safelen by 4: 8 becomes 2, IVDEP's sentinel stays, 5 drops below 2.
+lvx_func.func @safelen(%x: !lvx.reg<r0>) {
+  %lo = lvx.li 0 : i64 : !lvx.reg
+  %hi = lvx.li 64 : i64 : !lvx.reg
+  %st = lvx.li 1 : i64 : !lvx.reg
+  lvx_scf.for %lo : !lvx.reg to %hi : !lvx.reg step %st : !lvx.reg {
+  ^bb0(%i: !lvx.reg):
+    %p = lvx.addx8d %i, %x : (!lvx.reg, !lvx.reg<r0>) -> !lvx.reg
+    %v = lvx.ld %p, 0 : i64 : (!lvx.reg) -> !lvx.reg
+    lvx.sd %v, %p, 8 : i64 : (!lvx.reg, !lvx.reg)
+    lvx_scf.yield
+  } {lvx.safelen = 8 : i64}
+  lvx_scf.for %lo : !lvx.reg to %hi : !lvx.reg step %st : !lvx.reg {
+  ^bb0(%i: !lvx.reg):
+    %p = lvx.addx8d %i, %x : (!lvx.reg, !lvx.reg<r0>) -> !lvx.reg
+    %v = lvx.ld %p, 0 : i64 : (!lvx.reg) -> !lvx.reg
+    lvx.sd %v, %p, 8 : i64 : (!lvx.reg, !lvx.reg)
+    lvx_scf.yield
+  } {lvx.safelen = 2147483647 : i64}
+  lvx_scf.for %lo : !lvx.reg to %hi : !lvx.reg step %st : !lvx.reg {
+  ^bb0(%i: !lvx.reg):
+    %p = lvx.addx8d %i, %x : (!lvx.reg, !lvx.reg<r0>) -> !lvx.reg
+    %v = lvx.ld %p, 0 : i64 : (!lvx.reg) -> !lvx.reg
+    lvx.sd %v, %p, 8 : i64 : (!lvx.reg, !lvx.reg)
+    lvx_scf.yield
+  } {lvx.safelen = 5 : i64}
+  lvx_func.return
+}

@@ -580,7 +580,8 @@ LogicalResult mlir::lvx::moduloScheduleFunction(lvx_func::FuncOp func,
   });
 
   for (lvx_scf::ForOp loop : loops) {
-    if (loop.getBody()->without_terminator().empty())
+    if (loop.getBody()->without_terminator().empty() ||
+        loop->hasAttr(kUnrollRemainderAttr))
       continue;
     FailureOr<ModuloProblem> p = ModuloProblem::build(loop, o.addressAnalysis);
     if (failed(p))

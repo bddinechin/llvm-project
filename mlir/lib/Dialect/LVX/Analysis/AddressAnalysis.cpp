@@ -304,6 +304,23 @@ mlir::lvx::accessAddressOf(Operation *op, const AddressContext &loop) {
   return affineAddressOf(base, index, displacement, row->bytes, loop);
 }
 
+std::optional<Displacement> mlir::lvx::displacementOf(Operation *op) {
+  if (auto m = dyn_cast<MaskedLoadOp>(op))
+    return Displacement{&m.getBaseMutable(), m.getOffsetAttrName().getValue()};
+  if (auto m = dyn_cast<MaskedStoreOp>(op))
+    return Displacement{&m.getBaseMutable(), m.getOffsetAttrName().getValue()};
+  std::optional<RegisteredOperationName> name = op->getRegisteredInfo();
+  if (!name)
+    return std::nullopt;
+  const AccessRow *row = rowOf(name->getTypeID());
+  if (!row || row->kind != AccessKind::Access ||
+      row->offsetKind != OffsetKind::Immediate || row->base < 0 ||
+      row->base >= (int)op->getNumOperands() ||
+      !isa_and_nonnull<IntegerAttr>(op->getAttr(row->offsetAttr)))
+    return std::nullopt;
+  return Displacement{&op->getOpOperand(row->base), row->offsetAttr};
+}
+
 Value mlir::lvx::baseOf(Operation *op) {
   if (auto m = dyn_cast<MaskedLoadOp>(op))
     return m.getBase();
