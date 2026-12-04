@@ -65,3 +65,41 @@ lvx_func.func @ivdep(%base: !lvx.reg<r0>) {
   } {lvx.safelen = 2147483647 : i64}
   lvx_func.return
 }
+
+// Two isolated objects (lvx.object, from -convert-to-lvx): the load and the
+// store cannot meet, so neither the intra arc nor any cross arc is built.
+// CHECK-LABEL: lvx_func.func @disjoint
+// CHECK: lvx.ii = 1 : i64
+lvx_func.func @disjoint(%base: !lvx.reg<r0>, %out: !lvx.reg<r1>) {
+  %lo = lvx.li 0 : i64 : !lvx.reg
+  %hi = lvx.li 64 : i64 : !lvx.reg
+  %st = lvx.li 1 : i64 : !lvx.reg
+  lvx_scf.for %lo : !lvx.reg to %hi : !lvx.reg step %st : !lvx.reg {
+  ^bb0(%i: !lvx.reg):
+    %p = lvx.addx8d %i, %base : (!lvx.reg, !lvx.reg<r0>) -> !lvx.reg
+    %q = lvx.addx8d %i, %out : (!lvx.reg, !lvx.reg<r1>) -> !lvx.reg
+    %v = lvx.ld %p, 0 : i64 {lvx.object = array<i64: 0, 1>} : (!lvx.reg) -> !lvx.reg
+    %s = lvx.addd %v, %v : (!lvx.reg, !lvx.reg) -> !lvx.reg
+    lvx.sd %s, %q, 0 : i64 {lvx.object = array<i64: 1, 1>} : (!lvx.reg, !lvx.reg)
+    lvx_scf.yield
+  }
+  lvx_func.return
+}
+
+// The same object, or one side untagged: the arcs stay.
+// CHECK-LABEL: lvx_func.func @same_object
+// CHECK: lvx.ii = 5 : i64
+lvx_func.func @same_object(%base: !lvx.reg<r0>) {
+  %lo = lvx.li 0 : i64 : !lvx.reg
+  %hi = lvx.li 64 : i64 : !lvx.reg
+  %st = lvx.li 1 : i64 : !lvx.reg
+  lvx_scf.for %lo : !lvx.reg to %hi : !lvx.reg step %st : !lvx.reg {
+  ^bb0(%i: !lvx.reg):
+    %p = lvx.addx8d %i, %base : (!lvx.reg, !lvx.reg<r0>) -> !lvx.reg
+    %v = lvx.ld %p, 0 : i64 {lvx.object = array<i64: 0, 1>} : (!lvx.reg) -> !lvx.reg
+    %s = lvx.addd %v, %v : (!lvx.reg, !lvx.reg) -> !lvx.reg
+    lvx.sd %s, %p, 8 : i64 {lvx.object = array<i64: 0, 1>} : (!lvx.reg, !lvx.reg)
+    lvx_scf.yield
+  }
+  lvx_func.return
+}

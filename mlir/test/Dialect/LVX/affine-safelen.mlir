@@ -149,3 +149,49 @@ func.func @opaque(%a: memref<64xf32>) {
   }
   return
 }
+
+// Two views of ONE buffer, a[i] read and a[i+1] written: the affine test
+// calls them independent for being different memref values, but the
+// storage is shared, and the store reaches the next iteration's load,
+// backward at distance 1. No attribute, assumption or not.
+// CHECK-LABEL: func.func @views
+// CHECK-NOT: lvx.safelen
+// CHECK: return
+func.func @views(%a: memref<65xf32>) {
+  %s0 = memref.subview %a[0] [64] [1] : memref<65xf32> to memref<64xf32, strided<[1]>>
+  %s1 = memref.subview %a[1] [64] [1] : memref<65xf32> to memref<64xf32, strided<[1], offset: 1>>
+  affine.for %i = 0 to 64 {
+    %v = affine.load %s0[%i] : memref<64xf32, strided<[1]>>
+    affine.store %v, %s1[%i] : memref<64xf32, strided<[1], offset: 1>>
+  }
+  return
+}
+
+// Without the assumption, two arguments are disjoint only when asserted.
+// RUN: mlir-opt %s -lvx-affine-safelen=assume-distinct-memrefs=false | FileCheck %s --check-prefix=NOASSUME
+// NOASSUME-LABEL: func.func @copy
+// NOASSUME-NOT: lvx.safelen
+// NOASSUME: return
+// NOASSUME-LABEL: func.func @views
+// NOASSUME-NOT: lvx.safelen
+// NOASSUME: return
+// NOASSUME-LABEL: func.func @copy_asserted
+// NOASSUME: } {lvx.safelen = 2147483647 : i64}
+// NOASSUME-LABEL: func.func @copy_distinct
+// NOASSUME: } {lvx.safelen = 2147483647 : i64}
+func.func @copy_asserted(%a: memref<64xf32> {lvx.assert_noalias},
+                         %b: memref<64xf32>) {
+  affine.for %i = 0 to 64 {
+    %v = affine.load %b[%i] : memref<64xf32>
+    affine.store %v, %a[%i] : memref<64xf32>
+  }
+  return
+}
+func.func @copy_distinct(%a0: memref<64xf32>, %b0: memref<64xf32>) {
+  %a, %b = memref.distinct_objects %a0, %b0 : memref<64xf32>, memref<64xf32>
+  affine.for %i = 0 to 64 {
+    %v = affine.load %b[%i] : memref<64xf32>
+    affine.store %v, %a[%i] : memref<64xf32>
+  }
+  return
+}

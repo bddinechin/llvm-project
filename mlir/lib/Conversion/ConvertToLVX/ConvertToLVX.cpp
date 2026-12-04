@@ -4141,8 +4141,13 @@ struct ConvertToLVXPass
     // access is tagged with the object it reaches (lvx.object) and the
     // distinct_objects it passed through (lvx.distinct), which the patterns
     // copy onto the LVX access and the schedulers read (MemoryObjects.h).
+    //
+    // No information, no tag: unless some object is isolated or some
+    // distinct_objects separates two accesses, no pair can be disjoint, and
+    // the function's IR is left as it was.
     getOperation()->walk([&](func::FuncOp func) {
-      llvm::DenseMap<void *, int64_t> ids;
+      SmallVector<std::pair<Operation *, lvx::MemoryObject>> accesses;
+      bool informative = false;
       func.walk([&](Operation *access) {
         Value memref;
         if (auto l = dyn_cast<memref::LoadOp>(access))
@@ -4157,11 +4162,18 @@ struct ConvertToLVXPass
           memref = l.getBase();
         else if (auto st = dyn_cast<vector::MaskedStoreOp>(access))
           memref = st.getBase();
-        if (memref)
-          lvx::tagAccess(access,
-                         lvx::memoryObjectOf(memref, assumeDistinctMemrefs),
-                         ids);
+        if (!memref)
+          return;
+        lvx::MemoryObject o =
+            lvx::memoryObjectOf(memref, assumeDistinctMemrefs);
+        informative |= (o.root && o.isolated) || !o.distinct.empty();
+        accesses.push_back({access, std::move(o)});
       });
+      if (!informative)
+        return;
+      llvm::DenseMap<void *, int64_t> ids;
+      for (auto &[access, o] : accesses)
+        lvx::tagAccess(access, o, ids);
     });
 
     if (failed(applyFullConversion(getOperation(), target,
