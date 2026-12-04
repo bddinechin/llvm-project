@@ -124,8 +124,8 @@ static constexpr unsigned BundleSizeLimit = 72;   // 18 syllables
 // BCU2_X: one extension, no slot, availability 2. So the reachable ceiling is
 // 10 against an availability of 8, and the check has to be here.
 //
-// An instruction of n syllables carries n-1 extensions, an identity
-// check-lvx-schedule.py proves against every format class.
+// An instruction of n syllables carries n-1 extensions, an identity lvx-mds's
+// BE/LLVM checks on every opcode when it generates LVXSchedule.td.
 //
 // It was 6 here until 2026-10-08, for gas rather than for the architecture:
 // lvx_immx_buffer was dimensioned LVX_MAXOPERANDS and its bound test
