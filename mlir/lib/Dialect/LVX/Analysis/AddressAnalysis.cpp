@@ -16,11 +16,11 @@ using namespace mlir;
 using namespace mlir::lvx;
 
 namespace {
-/// Σ c_v · v + constant + iv · (the induction variable).
+/// Σ c_v · v + constant, advancing by `stride` an iteration.
 struct Linear {
   llvm::MapVector<Value, int64_t> symbols;
   int64_t constant = 0;
-  int64_t iv = 0;
+  int64_t stride = 0;
 };
 } // namespace
 
@@ -33,9 +33,9 @@ static bool mulInto(int64_t &x, int64_t y) {
 
 /// `acc += scale * term`, false on overflow.
 static bool accumulate(Linear &acc, const Linear &term, int64_t scale) {
-  int64_t c = term.constant, i = term.iv;
+  int64_t c = term.constant, i = term.stride;
   if (!mulInto(c, scale) || !addInto(acc.constant, c) || !mulInto(i, scale) ||
-      !addInto(acc.iv, i))
+      !addInto(acc.stride, i))
     return false;
   for (auto [v, k] : term.symbols) {
     int64_t s = k;
@@ -52,27 +52,27 @@ static std::optional<int64_t> constantOf(Value v) {
   return std::nullopt;
 }
 
-static std::optional<Linear> linearize(Value v, lvx_scf::ForOp loop,
+static std::optional<Linear> linearize(Value v, const AddressContext &ctx,
                                        unsigned depth) {
   Linear l;
   if (depth > 32)
     return std::nullopt;
-  if (v == loop.getInductionVar()) {
-    l.iv = 1;
+  auto step = ctx.steps.find(v);
+  if (step != ctx.steps.end()) {
+    l.symbols[v] = 1; // its value in iteration 0
+    l.stride = step->second;
     return l;
   }
-  Operation *def = v.getDefiningOp();
-  bool inside = def ? loop->isAncestor(def)
-                    : loop->isAncestor(v.getParentRegion()->getParentOp());
   auto atom = [&]() -> std::optional<Linear> {
-    if (inside)
-      return std::nullopt; // varies with the loop in a way not modelled
+    if (ctx.varies && ctx.varies(v))
+      return std::nullopt; // changes between iterations, not modelled
     l.symbols[v] = 1;
     return l;
   };
+  Operation *def = v.getDefiningOp();
   if (!def)
     return atom();
-  auto lin = [&](Value x) { return linearize(x, loop, depth + 1); };
+  auto lin = [&](Value x) { return linearize(x, ctx, depth + 1); };
 
   if (std::optional<int64_t> c = constantOf(v)) {
     l.constant = *c;
@@ -123,26 +123,30 @@ static std::optional<Linear> linearize(Value v, lvx_scf::ForOp loop,
   return atom();
 }
 
+AddressContext AddressContext::forLoop(lvx_scf::ForOp loop) {
+  AddressContext ctx;
+  Operation *op = loop;
+  ctx.varies = [op](Value v) {
+    if (Operation *def = v.getDefiningOp())
+      return op->isAncestor(def);
+    return op->isAncestor(v.getParentRegion()->getParentOp());
+  };
+  if (std::optional<int64_t> step = constantOf(loop.getStep()))
+    ctx.steps[loop.getInductionVar()] = *step;
+  return ctx;
+}
+
 std::optional<AffineAddress>
 mlir::lvx::affineAddressOf(Value base, Value index, int64_t displacement,
-                           int64_t width, lvx_scf::ForOp loop) {
+                           int64_t width, const AddressContext &ctx) {
   if (width <= 0)
     return std::nullopt;
-  std::optional<int64_t> step = constantOf(loop.getStep());
-  if (!step || *step == 0)
-    return std::nullopt;
-  std::optional<Linear> l = linearize(base, loop, 0);
+  std::optional<Linear> l = linearize(base, ctx, 0);
   if (!l)
     return std::nullopt;
   if (index) {
-    std::optional<Linear> i = linearize(index, loop, 0);
+    std::optional<Linear> i = linearize(index, ctx, 0);
     if (!i || !accumulate(*l, *i, 1))
-      return std::nullopt;
-  }
-  // iv = lb + step * k: the lower bound joins the invariant part.
-  if (l->iv) {
-    std::optional<Linear> lb = linearize(loop.getLowerBound(), loop, 0);
-    if (!lb || !accumulate(*l, *lb, l->iv))
       return std::nullopt;
   }
   AffineAddress a;
@@ -150,9 +154,9 @@ mlir::lvx::affineAddressOf(Value base, Value index, int64_t displacement,
     if (k)
       a.symbols[v] = k;
   a.offset = l->constant;
-  a.stride = l->iv;
+  a.stride = l->stride;
   a.width = width;
-  if (!addInto(a.offset, displacement) || !mulInto(a.stride, *step))
+  if (!addInto(a.offset, displacement))
     return std::nullopt;
   return a;
 }
@@ -251,8 +255,8 @@ static std::optional<int64_t> immediateOf(Attribute a) {
   return std::nullopt;
 }
 
-std::optional<AffineAddress> mlir::lvx::accessAddressOf(Operation *op,
-                                                        lvx_scf::ForOp loop) {
+std::optional<AffineAddress>
+mlir::lvx::accessAddressOf(Operation *op, const AddressContext &loop) {
   if (auto guarded = dyn_cast<GuardedOp>(op))
     op = guarded.guardedOp();
   if (!op)

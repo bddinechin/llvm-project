@@ -285,7 +285,9 @@ lvx_func.func @carried_slack(%p: !lvx.reg<r0>, %c: !lvx.reg<r1>, %x: !lvx.reg<r2
 // -> the next trip's `ld` is a real recurrence: three cycles for the load, one
 // for the add, one for the store-to-load serialisation, so a trip costs five
 // whatever the schedule does, over three bundles. Nothing moves, and the
-// comment says five.
+// comment says five. The load reads the element just stored: through `p+8`
+// it would touch no byte of the store, and the bundler's address analysis
+// (AddressAnalysis.h) would rightly let it issue first.
 // CHECK-LABEL: lvx_func.func @carried_recurrence
 // CHECK: lvx.addd {{.*}} {cycle = 0 : i64}
 // CHECK-NEXT: lvx.sd {{.*}} {cycle = 1 : i64}
@@ -298,7 +300,7 @@ lvx_func.func @carried_recurrence(%p: !lvx.reg<r0>, %c: !lvx.reg<r1>, %x: !lvx.r
 ^bb1(%acc: !lvx.reg<r2>):
   %u = lvx.addd %acc, %p : (!lvx.reg<r2>, !lvx.reg<r0>) -> !lvx.reg<r6>
   lvx.sd %u, %p, 0 : i64 : (!lvx.reg<r6>, !lvx.reg<r0>)
-  %v = lvx.ld %p, 8 : i64 : (!lvx.reg<r0>) -> !lvx.reg<r2>
+  %v = lvx.ld %p, 0 : i64 : (!lvx.reg<r0>) -> !lvx.reg<r2>
   lvx_cf.loopend ^bb2
 ^bb2:
   lvx_func.return

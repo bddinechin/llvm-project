@@ -37,6 +37,7 @@
 
 #include "mlir/Dialect/LVX/Transforms/Passes.h"
 
+#include "mlir/Dialect/LVX/Analysis/AddressAnalysis.h"
 #include "mlir/Dialect/LVX/Analysis/MemoryObjects.h"
 #include "mlir/Dialect/LVX/IR/LVX.h"
 #include "mlir/Dialect/LVX/IR/LVXImmediates.h"
@@ -420,7 +421,8 @@ struct Carried {
 
 class BlockScheduler {
 public:
-  BlockScheduler(Block &block) : block(block) {}
+  BlockScheduler(Block &block, bool addressAnalysis)
+      : block(block), addressAnalysis(addressAnalysis) {}
 
   LogicalResult run() {
     cyclic = !block.empty() && block.mightHaveTerminator() &&
@@ -434,6 +436,9 @@ public:
 
 private:
   Block &block;
+  /// Whether two accesses through provably non-overlapping addresses are
+  /// left unordered.
+  bool addressAnalysis;
   SmallVector<Node> nodes;
   DenseMap<Operation *, unsigned> index;
   /// Whether this block is a hardware-loop body, so that its last bundle is
@@ -490,6 +495,23 @@ private:
     DenseMap<unsigned, SmallVector<Access, 4>> readersSince;
     // Memory: every access since the last barrier, and whether it wrote.
     SmallVector<std::pair<unsigned, bool>> memoryOps;
+    // Each access's address within one execution of the block, where it can
+    // be traced: two of them with the same symbolic part are apart by a
+    // constant, and touch no common byte when that constant clears both
+    // footprints.
+    AddressContext once = AddressContext::flat();
+    DenseMap<unsigned, std::optional<AffineAddress>> addresses;
+    auto addressOf = [&](unsigned i) -> const std::optional<AffineAddress> & {
+      auto [it, fresh] = addresses.try_emplace(i);
+      if (fresh && addressAnalysis)
+        it->second = accessAddressOf(instructionOf(nodes[i].op), once);
+      return it->second;
+    };
+    auto apart = [&](unsigned j, unsigned i) {
+      const std::optional<AffineAddress> &a = addressOf(j), &b = addressOf(i);
+      return a && b && comparable(*a, *b) &&
+             !collisionDistance(*a, *b, 0).has_value();
+    };
     std::optional<unsigned> lastBarrier;
 
     for (auto [i, n] : llvm::enumerate(nodes)) {
@@ -578,7 +600,8 @@ private:
           addEdge(*lastBarrier, i, 0);
         if (reads || writes) {
           for (auto [j, wrote] : memoryOps)
-            if ((wrote || writes) && !accessesDisjoint(nodes[j].op, op))
+            if ((wrote || writes) && !accessesDisjoint(nodes[j].op, op) &&
+                !apart(j, (unsigned)i))
               addEdge(j, i, 1);
           memoryOps.push_back({(unsigned)i, writes});
           n.touchesMemory = true;
@@ -662,6 +685,10 @@ private:
                            rd.cycle + 1 > first.cycle
                                ? rd.cycle + 1 - first.cycle
                                : 0u});
+    // No address analysis here, deliberately: a memory pair across the back
+    // edge is charged latency 1, and `cycle[a] + 1 <= span <= cycle[b] + L`
+    // holds for any placement, so these arcs never bind and removing some
+    // would change nothing. They are kept as the statement of the order.
     for (auto [a, writesA] : memory)
       for (auto [b, writesB] : memory)
         if ((writesA || writesB) &&
@@ -1123,7 +1150,7 @@ struct LVXSchedulePass : public lvx::impl::LVXSchedulePassBase<LVXSchedulePass> 
     SmallVector<Block *> blocks;
     func.walk([&](Block *b) { blocks.push_back(b); });
     for (Block *b : blocks) {
-      BlockScheduler scheduler(*b);
+      BlockScheduler scheduler(*b, addressAnalysis);
       if (failed(scheduler.run()))
         return signalPassFailure();
     }

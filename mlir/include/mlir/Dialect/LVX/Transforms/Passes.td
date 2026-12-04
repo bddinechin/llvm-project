@@ -271,7 +271,17 @@ def LVXSchedulePass : Pass<"lvx-schedule", "::mlir::lvx_func::FuncOp"> {
     closes a bundle where the cycle changes, printing `;;  # (end cycle N)`.
     Without the attribute the emitter prints one bundle per op, as before
     this pass.
+
+    Two accesses are ordered unless the memory-object tags separate them
+    (MemoryObjects.h) or their addresses provably do not overlap: the same
+    symbolic part, offsets and footprints apart (AddressAnalysis.h, at
+    distance 0 -- one execution of the block).
   }];
+  let options = [
+    Option<"addressAnalysis", "address-analysis", "bool", /*default=*/"true",
+           "Leave unordered two accesses whose addresses provably do not "
+           "overlap; off, every pair the tags do not separate is ordered">,
+  ];
 }
 
 def LVXEmitAsmPass : Pass<"lvx-emit-asm", "::mlir::ModuleOp"> {

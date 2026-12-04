@@ -189,9 +189,10 @@ FailureOr<ModuloProblem> ModuloProblem::build(lvx_scf::ForOp loop,
     safelen = std::max<int64_t>(1, attr.getInt());
   std::optional<int64_t> trip = constantTripCount(loop);
   SmallVector<std::optional<AffineAddress>> address(p.ops.size());
+  AddressContext iterations = AddressContext::forLoop(loop);
   for (unsigned a = 0; a != p.ops.size(); ++a)
     if (addressAnalysis && (readsMemory(p.ops[a]) || writesMemory(p.ops[a])))
-      address[a] = accessAddressOf(p.ops[a], loop);
+      address[a] = accessAddressOf(p.ops[a], iterations);
   // A loop-carried memory arc at distance `omega`: absent when the loop never
   // runs that many iterations, dropped (and the ladder told) when too far to
   // bind.
