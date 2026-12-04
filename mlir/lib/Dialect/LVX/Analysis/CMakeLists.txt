@@ -2,6 +2,7 @@ add_mlir_dialect_library(MLIRLVXAnalysis
   LiveIntervals.cpp
   ParametricLabelCorrecting.cpp
   PipelineConstruction.cpp
+  AddressAnalysis.cpp
   CrossStageValues.cpp
   MemoryObjects.cpp
 
