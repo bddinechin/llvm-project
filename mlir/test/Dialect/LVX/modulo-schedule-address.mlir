@@ -34,13 +34,15 @@
 // CHECK: lvx.ii = 5 : i64
 
 // A loop-invariant address read and written every iteration: it meets
-// itself at every distance, distance one included.
+// itself at every distance, distance one included. The circuit's five
+// cycles then hold the whole body in one stage, so the loop is left
+// unpipelined and unannotated -- without the arc it would pipeline at II 1.
 // CHECK-LABEL: lvx_func.func @invariant
-// CHECK: lvx.ii = 5 : i64
-
-// 128-bit accesses, 16 bytes apart: the pair of lanes read and written in
-// place, at stride 16 -- the same element, so no cross arc.
+// CHECK-NOT: lvx.ii
 // CHECK-LABEL: lvx_func.func @quad_in_place
+
+// 128-bit accesses at stride 16: the pair of lanes read and written in
+// place, at stride 16 -- the same element, so no cross arc.
 // CHECK: lvx.ii = 1 : i64
 
 // 128-bit accesses at stride 8: each touches the next iteration's first
