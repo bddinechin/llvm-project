@@ -17,8 +17,8 @@ define void @large_frame(i64 %v) {
 ; CHECK-NOT:  maked
 ; CHECK:      addd $r12 = $r12, 808
 ; MIR: $r12 = ADDD_DWRR0_S $r12, -808
-; MIR: SD_SSBO 8, $r12, $r0
-; MIR: SD_SSBI_W 808, $r12, killed $r0
+; MIR-DAG: SD_SSBO 8, $r12, {{(killed )?}}$r0
+; MIR-DAG: SD_SSBI_W 808, $r12, {{(killed )?}}$r0
 entry:
   %buf = alloca [100 x i64], align 8
   %p_last = getelementptr inbounds [100 x i64], ptr %buf, i64 0, i64 100
@@ -35,8 +35,8 @@ define void @huge_frame(i64 %v) {
 ; CHECK-NOT:  maked
 ; CHECK:      sd 65544[$r12] = $r0
 ; MIR: $r12 = ADDD_DWRR0_S $r12, -65544
-; MIR: SD_SSBO 8, $r12, $r0
-; MIR: SD_SSBI_W 65544, $r12, killed $r0
+; MIR-DAG: SD_SSBO 8, $r12, {{(killed )?}}$r0
+; MIR-DAG: SD_SSBI_W 65544, $r12, {{(killed )?}}$r0
 entry:
   %buf = alloca [8192 x i64], align 8
   %p_last = getelementptr inbounds [8192 x i64], ptr %buf, i64 0, i64 8192

@@ -85,6 +85,15 @@ public:
     return &InstrItins;
   }
 
+  // Schedule before register allocation too, with the MachineScheduler. It
+  // is the one scheduler that reads LVXInstrInfo's per-opcode latencies on
+  // virtual registers -- the SelectionDAG list scheduler asks the itinerary,
+  // which has no operand cycles -- and the post-RA pass alone is boxed in by
+  // the allocator's register reuse. Measured 2026-12-04 on validation's 77
+  // programs at -O2, lvx-2, gem5 LVX_CPU=minor: latencies alone -0.3%
+  // cycles, with this -3.8% cycles and -2.4% static bundles.
+  bool enableMachineScheduler() const override { return true; }
+
 private:
   LVXInstrInfo InstrInfo;
   InstrItineraryData InstrItins;

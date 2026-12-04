@@ -39,8 +39,8 @@ define i64 @tail_v128(i64 %base, i64 %bound) {
 ; (a missing one would make LVXBundler treat it as solo).
 define i64 @tail_bundles(i64 %base, i64 %bound, i64 %x, i64 %y) {
 ; CHECK-LABEL:   tail_bundles:
-; CHECK:           addd $r2 = $r3, $r2
-; CHECK-NEXT:      taild.v8 $r0 = $r0, $r1
+; CHECK:           taild.v8 $r0 = $r0, $r1
+; CHECK-NEXT:      addd $r1 = $r3, $r2
 ; CHECK-NEXT:      ;;
   %m = call i64 @llvm.lvx.taild(i64 %base, i64 %bound, i64 3)
   %s = add i64 %x, %y

@@ -98,3 +98,4 @@ pythonenv*
 /llvm/lib/Target/LVX/LVXMemoryTable.inc
 /llvm/lib/Target/LVX/LVXLaneSIMD.inc
 /llvm/lib/Target/LVX/LVXSchedule.td
+/llvm/lib/Target/LVX/LVXLatency.inc

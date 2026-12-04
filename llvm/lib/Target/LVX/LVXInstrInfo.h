@@ -125,6 +125,21 @@ public:
   // The branch's target block, for any LVX branch that has one.
   MachineBasicBlock *getBranchDestBlock(const MachineInstr &MI) const override;
 
+  // Latencies, from the generated LVXLatency.inc (Opcode@timing). The
+  // itinerary in LVXSchedule.td carries the resources only: its classes are
+  // one per Scheduling and do not partition by latency, so the cycles are a
+  // per-opcode table and these read it. A true dependence costs w - r
+  // bundles, at least one; an opcode the table has no row for (a pseudo, a
+  // hand-written def) keeps the generic answer.
+  std::optional<unsigned> getOperandLatency(const InstrItineraryData *ItinData,
+                                            const MachineInstr &DefMI,
+                                            unsigned DefIdx,
+                                            const MachineInstr &UseMI,
+                                            unsigned UseIdx) const override;
+  unsigned getInstrLatency(const InstrItineraryData *ItinData,
+                           const MachineInstr &MI,
+                           unsigned *PredCost = nullptr) const override;
+
   // The narrowest encoding of Opc's instruction that can hold Imm in its
   // immediate operand. Opc may be any form of that instruction, not just the
   // narrow one, so a caller re-deciding the width of an instruction it did

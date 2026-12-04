@@ -1,6 +1,11 @@
-; RUN: llc -mtriple=lvx-mbr < %s | FileCheck %s
-; RUN: llc -mtriple=lvx-mbr -lvx-bundling=0 < %s | FileCheck %s --check-prefix=OFF
-; RUN: llc -mtriple=lvx-mbr -lvx-bundle-anti-deps=0 < %s | FileCheck %s --check-prefix=NOANTI
+; RUN: llc -mtriple=lvx-mbr -enable-misched=0 < %s | FileCheck %s
+;
+; -enable-misched=0 throughout: this file tests LVXBundler on the order the
+; allocator leaves, and the pre-RA MachineScheduler (on for LVX since
+; 2026-12-04) would otherwise reorder the inputs out from under it -- in
+; @antidep it renames the anti-dependences away entirely.
+; RUN: llc -mtriple=lvx-mbr -enable-misched=0 -lvx-bundling=0 < %s | FileCheck %s --check-prefix=OFF
+; RUN: llc -mtriple=lvx-mbr -enable-misched=0 -lvx-bundle-anti-deps=0 < %s | FileCheck %s --check-prefix=NOANTI
 
 ; VLIW bundle formation. ";;" ends a bundle, so what these tests assert is
 ; which instructions fall between two of them.
@@ -15,20 +20,20 @@
 ; true dependence keeps it out: inside the bundle it would read stale values.
 define i64 @independent(i64 %a, i64 %b, i64 %c, i64 %d) {
 ; CHECK-LABEL:   independent:
-; CHECK:           muld $r2 = $r2, $r3
-; CHECK-NEXT:      addd $r0 = $r1, $r0
+; CHECK:           addd $r0 = $r1, $r0
+; CHECK-NEXT:      muld $r1 = $r2, $r3
 ; CHECK-NEXT:      ;;
-; CHECK-NEXT:      eord $r0 = $r0, $r2
+; CHECK-NEXT:      eord $r0 = $r0, $r1
 ; CHECK-NEXT:      ;;
 ;
 ; With bundling off every instruction is its own bundle, which is what this
 ; back end emitted before LVXBundler existed.
 ; OFF-LABEL:     independent:
-; OFF:             muld $r2 = $r2, $r3
+; OFF:             addd $r0 = $r1, $r0
 ; OFF-NEXT:        ;;
-; OFF-NEXT:        addd $r0 = $r1, $r0
+; OFF-NEXT:        muld $r1 = $r2, $r3
 ; OFF-NEXT:        ;;
-; OFF-NEXT:        eord $r0 = $r0, $r2
+; OFF-NEXT:        eord $r0 = $r0, $r1
 ; OFF-NEXT:        ;;
   %x = add i64 %a, %b
   %y = mul i64 %c, %d

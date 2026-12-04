@@ -567,3 +567,79 @@ void LVXInstrInfo::loadImmediate(MachineBasicBlock &MBB,
   unsigned Opc = getFormForImmediate(LVX::MAKED_DWI, Imm);
   BuildMI(MBB, MI, DL, get(Opc), DestReg).addImm(Imm);
 }
+
+//===----------------------------------------------------------------------===//
+// Latencies
+//===----------------------------------------------------------------------===//
+
+namespace {
+namespace LVXLatency {
+#include "LVXLatency.inc"
+} // namespace LVXLatency
+} // namespace
+
+// The cycle MI writes its out operand Idx in, under MI's own `variant`
+// modifier where it has one (an uncached load writes at SR, a cached one at
+// CR). None for an implicit def or an opcode with no row.
+static std::optional<unsigned> writeCycleOf(const MachineInstr &MI,
+                                            unsigned Idx) {
+  const LVXLatency::Timing *T = LVXLatency::timingOf(MI.getOpcode());
+  if (!T || Idx >= T->NumOuts)
+    return std::nullopt;
+  unsigned Variant = 0;
+  if (T->VariantOp >= 0) {
+    const MachineOperand &V = MI.getOperand(T->VariantOp);
+    if (V.isImm())
+      Variant = V.getImm();
+  }
+  unsigned C = LVXLatency::writeCycle(*T, Idx, Variant);
+  if (C == LVXLatency::kNone)
+    return std::nullopt;
+  return C;
+}
+
+// The cycle MI reads its in operand Idx in. None for an implicit use, a
+// non-register operand or an opcode with no row.
+static std::optional<unsigned> readCycleOf(const MachineInstr &MI,
+                                           unsigned Idx) {
+  const LVXLatency::Timing *T = LVXLatency::timingOf(MI.getOpcode());
+  if (!T || Idx < T->NumOuts || Idx >= T->NumOperands)
+    return std::nullopt;
+  unsigned C = T->Cycle[Idx];
+  if (C == LVXLatency::kNone)
+    return std::nullopt;
+  return C;
+}
+
+std::optional<unsigned> LVXInstrInfo::getOperandLatency(
+    const InstrItineraryData *ItinData, const MachineInstr &DefMI,
+    unsigned DefIdx, const MachineInstr &UseMI, unsigned UseIdx) const {
+  std::optional<unsigned> W = writeCycleOf(DefMI, DefIdx);
+  if (!W)
+    return TargetInstrInfo::getOperandLatency(ItinData, DefMI, DefIdx, UseMI,
+                                              UseIdx);
+  // A use the table does not time (a pseudo, an implicit use, a hand-written
+  // def) is taken to read in RR, which is where every timed GPR read is
+  // except a tied accumulator's.
+  unsigned R = readCycleOf(UseMI, UseIdx).value_or(LVXLatency::StageRR);
+  // A bundle's reads all see the values from before it, so a true dependence
+  // is never less than one bundle, whatever the stages say.
+  return std::max<int>(1, int(*W) - int(R));
+}
+
+unsigned LVXInstrInfo::getInstrLatency(const InstrItineraryData *ItinData,
+                                       const MachineInstr &MI,
+                                       unsigned *PredCost) const {
+  const LVXLatency::Timing *T = LVXLatency::timingOf(MI.getOpcode());
+  if (!T)
+    return TargetInstrInfo::getInstrLatency(ItinData, MI, PredCost);
+  // The latest result, against the RR read of a consumer: what the scheduler
+  // uses when it has no particular use to ask about.
+  unsigned Lat = 1;
+  for (unsigned I = 0; I < T->NumOuts; ++I)
+    if (std::optional<unsigned> W = writeCycleOf(MI, I))
+      Lat = std::max<unsigned>(Lat, *W > LVXLatency::StageRR
+                                        ? *W - LVXLatency::StageRR
+                                        : 1);
+  return Lat;
+}
