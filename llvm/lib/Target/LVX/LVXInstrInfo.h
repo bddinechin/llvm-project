@@ -131,6 +131,22 @@ public:
   // per-opcode table and these read it. A true dependence costs w - r
   // bundles, at least one; an opcode the table has no row for (a pseudo, a
   // hand-written def) keeps the generic answer.
+  // Memory disambiguation. An LVX access in the base+offset forms ("off[$rZ]",
+  // every load and store but the indexed "$rY[$rZ]" ones) has its offset
+  // immediate first among the inputs and the base right after it. Knowing
+  // that is what lets the schedulers and the pipeliner prove two accesses to
+  // the same base apart -- y[i] and y[i+1] -- instead of ordering every store
+  // against every load.
+  bool getMemOperandsWithOffsetWidth(
+      const MachineInstr &MI, SmallVectorImpl<const MachineOperand *> &BaseOps,
+      int64_t &Offset, bool &OffsetIsScalable, LocationSize &Width,
+      const TargetRegisterInfo *TRI) const override;
+  bool areMemAccessesTriviallyDisjoint(const MachineInstr &MIa,
+                                       const MachineInstr &MIb) const override;
+  // An add of an immediate, as the pipeliner looks for along a base
+  // register's recurrence.
+  bool getIncrementValue(const MachineInstr &MI, int &Value) const override;
+
   // Software pipelining (MachinePipeliner, -lvx-pipeliner): a single-block
   // loop closed by a compare-and-branch whose operands are not PHIs.
   std::unique_ptr<PipelinerLoopInfo>

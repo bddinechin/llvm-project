@@ -850,3 +850,68 @@ LVXInstrInfo::analyzeLoopForPipelining(MachineBasicBlock *LoopBB) const {
   return std::make_unique<LVXPipelinerLoopInfo>(MF, LHS, RHS, Cond, Update,
                                                 CounterIdx, Init);
 }
+
+//===----------------------------------------------------------------------===//
+// Memory disambiguation
+//===----------------------------------------------------------------------===//
+
+// The base operand of a base+offset access, or null. Only a plain load or a
+// plain store with one memory operand qualifies: atomics both read and write,
+// and an access without a memory operand has no width to compare.
+static const MachineOperand *getBaseOffsetOperands(const MachineInstr &MI,
+                                                   int64_t &Offset) {
+  if (MI.mayLoad() == MI.mayStore() || !MI.hasOneMemOperand())
+    return nullptr;
+  unsigned OffIdx = MI.getDesc().getNumDefs();
+  if (MI.getNumOperands() <= OffIdx + 1)
+    return nullptr;
+  const MachineOperand &Off = MI.getOperand(OffIdx);
+  const MachineOperand &Base = MI.getOperand(OffIdx + 1);
+  if (!Off.isImm() || !(Base.isReg() || Base.isFI()))
+    return nullptr;
+  Offset = Off.getImm();
+  return &Base;
+}
+
+bool LVXInstrInfo::getMemOperandsWithOffsetWidth(
+    const MachineInstr &MI, SmallVectorImpl<const MachineOperand *> &BaseOps,
+    int64_t &Offset, bool &OffsetIsScalable, LocationSize &Width,
+    const TargetRegisterInfo *TRI) const {
+  const MachineOperand *Base = getBaseOffsetOperands(MI, Offset);
+  if (!Base)
+    return false;
+  BaseOps.push_back(Base);
+  OffsetIsScalable = false;
+  Width = (*MI.memoperands_begin())->getSize();
+  return true;
+}
+
+bool LVXInstrInfo::areMemAccessesTriviallyDisjoint(
+    const MachineInstr &MIa, const MachineInstr &MIb) const {
+  if (MIa.hasUnmodeledSideEffects() || MIb.hasUnmodeledSideEffects() ||
+      MIa.hasOrderedMemoryRef() || MIb.hasOrderedMemoryRef())
+    return false;
+  int64_t OffA, OffB;
+  const MachineOperand *BaseA = getBaseOffsetOperands(MIa, OffA);
+  const MachineOperand *BaseB = getBaseOffsetOperands(MIb, OffB);
+  if (!BaseA || !BaseB || !BaseA->isIdenticalTo(*BaseB))
+    return false;
+  LocationSize WA = (*MIa.memoperands_begin())->getSize();
+  LocationSize WB = (*MIb.memoperands_begin())->getSize();
+  if (!WA.hasValue() || !WB.hasValue() || WA.isScalable() || WB.isScalable())
+    return false;
+  int64_t Lo = std::min(OffA, OffB), Hi = std::max(OffA, OffB);
+  int64_t LoWidth = OffA <= OffB ? (int64_t)WA.getValue() : (int64_t)WB.getValue();
+  return Lo + LoWidth <= Hi;
+}
+
+bool LVXInstrInfo::getIncrementValue(const MachineInstr &MI, int &Value) const {
+  unsigned Opc = MI.getOpcode();
+  if (Opc != LVX::ADDD_DWRI && Opc != LVX::ADDD_DWRI_Y)
+    return false;
+  const MachineOperand &Imm = MI.getOperand(2);
+  if (!Imm.isImm() || !isInt<32>(Imm.getImm()))
+    return false;
+  Value = Imm.getImm();
+  return true;
+}
