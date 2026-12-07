@@ -11,16 +11,16 @@
 // are those lanes too and the stores merge.
 // CHECK-LABEL: lvx_func.func @saxpy
 // CHECK: lvx_scf.for
-// CHECK: %[[X:.*]] = lvx.lo %{{.*}}, 0 : i64 {lvx.object = array<i64: 0, 0>}
+// CHECK: %[[X:.*]] = lvx.lo %{{.*}}, 0 : i64 {lvx.coalesced, lvx.object = array<i64: 0, 0>}
 // CHECK: %[[X0:.*]] = lvx.lane %[[X]][0] : (!lvx.quad) -> !lvx.pair
 // CHECK: %[[X1:.*]] = lvx.lane %[[X]][2] : (!lvx.quad) -> !lvx.pair
-// CHECK: %[[Y:.*]] = lvx.lo %{{.*}}, 0 : i64 {lvx.object = array<i64: 1, 1>}
+// CHECK: %[[Y:.*]] = lvx.lo %{{.*}}, 0 : i64 {lvx.coalesced, lvx.object = array<i64: 1, 1>}
 // CHECK: %[[Y0:.*]] = lvx.lane %[[Y]][0]
 // CHECK: %[[Y1:.*]] = lvx.lane %[[Y]][2]
 // CHECK: %[[R0:.*]] = lvx.ffmawq %{{.*}}, %[[X0]], %[[Y0]]
 // CHECK: %[[R1:.*]] = lvx.ffmawq %{{.*}}, %[[X1]], %[[Y1]]
 // CHECK: %[[Q:.*]] = lvx.concat %[[R0]], %[[R1]] : (!lvx.pair, !lvx.pair) -> !lvx.quad
-// CHECK: lvx.so %[[Q]], %{{.*}}, 0 : i64 {lvx.object = array<i64: 1, 1>}
+// CHECK: lvx.so %[[Q]], %{{.*}}, 0 : i64 {lvx.coalesced, lvx.object = array<i64: 1, 1>}
 // CHECK-NOT: lvx.lq
 // CHECK-NOT: lvx.sq
 // CHECK-LABEL: lvx_func.func @sum4

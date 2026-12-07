@@ -188,6 +188,14 @@ Rung rung128(MLIRContext *ctx) {
 }
 } // namespace
 
+/// The discardable attributes but the merge marker: the memory tags two
+/// accesses must share to merge.
+static DictionaryAttr memoryTags(Operation *op) {
+  NamedAttrList attrs(op->getDiscardableAttrDictionary());
+  attrs.erase(kCoalescedAttr);
+  return attrs.getDictionary(op->getContext());
+}
+
 /// The partner of `a` among `ops`: same name, base, variant and memory tags,
 /// displacement `half` above (preferred) or below.
 static Operation *partnerOf(Operation *a, ArrayRef<Operation *> ops,
@@ -199,8 +207,7 @@ static Operation *partnerOf(Operation *a, ArrayRef<Operation *> ops,
   auto matches = [&](Operation *b, int64_t want) {
     return b != a && baseOf(b) == base && offsetOf(b) == want &&
            b->getAttr("variant") == a->getAttr("variant") &&
-           b->getDiscardableAttrDictionary() ==
-               a->getDiscardableAttrDictionary();
+           memoryTags(b) == memoryTags(a);
   };
   for (int64_t want : {*da + half, *da - half})
     for (Operation *b : ops)
@@ -221,6 +228,7 @@ static Operation *createMerged(OpBuilder &b, Location loc, StringRef name,
     state.addAttribute("variant", variant);
   Operation *op = b.create(state);
   op->setDiscardableAttrs(from->getDiscardableAttrDictionary());
+  op->setAttr(kCoalescedAttr, b.getUnitAttr());
   return op;
 }
 
@@ -344,6 +352,105 @@ unsigned mlir::lvx::coalesceAccesses(Block &block, bool addressAnalysis,
   if (widest >= 256)
     merged += coalesceRung(block, rung128(ctx), addressAnalysis);
   return merged;
+}
+
+//===----------------------------------------------------------------------===//
+// The inverse, for the modulo scheduler.
+//===----------------------------------------------------------------------===//
+
+/// The narrow form of a merged access: its name, the bytes of a half, and
+/// the high half's lane index.
+static std::optional<std::tuple<StringRef, int64_t, unsigned>>
+narrowOf(Operation *op) {
+  StringRef name = op->getName().getStringRef();
+  if (name == LoOp::getOperationName())
+    return std::make_tuple(LqOp::getOperationName(), int64_t(16), 2u);
+  if (name == LqOp::getOperationName())
+    return std::make_tuple(LdOp::getOperationName(), int64_t(8), 1u);
+  if (name == SoOp::getOperationName())
+    return std::make_tuple(SqOp::getOperationName(), int64_t(16), 2u);
+  if (name == SqOp::getOperationName())
+    return std::make_tuple(SdOp::getOperationName(), int64_t(8), 1u);
+  return std::nullopt;
+}
+
+static Operation *createNarrow(OpBuilder &b, Operation *wide, StringRef name,
+                               ValueRange operands, Type result,
+                               int64_t offset) {
+  OperationState state(wide->getLoc(), name);
+  state.addOperands(operands);
+  if (result)
+    state.addTypes(result);
+  state.addAttribute("offset", b.getI64IntegerAttr(offset));
+  if (Attribute variant = wide->getAttr("variant"))
+    state.addAttribute("variant", variant);
+  Operation *op = b.create(state);
+  op->setDiscardableAttrs(memoryTags(wide));
+  return op;
+}
+
+static bool splitOne(Operation *wide) {
+  auto narrow = narrowOf(wide);
+  std::optional<int64_t> d = offsetOf(wide);
+  if (!narrow || !d)
+    return false;
+  auto [name, half, units] = *narrow;
+  OpBuilder b(wide);
+  if (wide->getNumResults() == 1) { // a load, read through lane views
+    SmallVector<LaneOp> lanes;
+    for (Operation *user : wide->getResult(0).getUsers()) {
+      auto lane = dyn_cast<LaneOp>(user);
+      if (!lane || (lane.getIndex() != 0 && lane.getIndex() != units) ||
+          widthOf(lane.getType()) != units)
+        return false;
+      lanes.push_back(lane);
+    }
+    if (lanes.empty())
+      return false; // dead: nothing says what the halves' type is
+    Value halves[2];
+    for (unsigned k = 0; k != 2; ++k)
+      halves[k] = createNarrow(b, wide, name, {baseOf(wide)},
+                               lanes[0].getType(),
+                               *d + k * half)
+                      ->getResult(0);
+    for (LaneOp lane : lanes) {
+      lane.getResult().replaceAllUsesWith(halves[lane.getIndex() ? 1 : 0]);
+      lane.erase();
+    }
+    wide->erase();
+    return true;
+  }
+  // A store of a concat of its two halves.
+  auto concat = wide->getOperand(0).getDefiningOp<ConcatOp>();
+  if (!concat || concat.getParts().size() != 2)
+    return false;
+  for (unsigned k = 0; k != 2; ++k)
+    createNarrow(b, wide, name, {concat.getParts()[k], baseOf(wide)}, Type(),
+                 *d + k * half);
+  wide->erase();
+  if (concat->use_empty())
+    concat.erase();
+  return true;
+}
+
+unsigned mlir::lvx::splitCoalesced(Block &block) {
+  SmallVector<Operation *> merged;
+  for (Operation &op : block)
+    if (op.hasAttr(kCoalescedAttr))
+      merged.push_back(&op);
+  unsigned split = 0;
+  // Widest first: a `lo` splits into `lq`s, which a load with no marker
+  // keeps, so this is one level -- enough to give the allocator its pairs.
+  for (Operation *op : merged)
+    if (op->getBlock() && splitOne(op))
+      ++split;
+  return split;
+}
+
+bool mlir::lvx::hasCoalesced(Block &block) {
+  return llvm::any_of(block, [](Operation &op) {
+    return op.hasAttr(kCoalescedAttr);
+  });
 }
 
 std::optional<int64_t> mlir::lvx::loopBound(lvx_scf::ForOp loop,

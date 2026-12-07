@@ -42,6 +42,19 @@ namespace lvx {
 unsigned coalesceAccesses(Block &block, bool addressAnalysis,
                           unsigned widest = 256);
 
+/// Marks an access `coalesceAccesses` made.
+constexpr llvm::StringLiteral kCoalescedAttr = "lvx.coalesced";
+
+/// Undoes `coalesceAccesses` one level: each marked wide load becomes the
+/// two narrow ones its lane views name, each marked wide store of a concat
+/// the two narrow stores of its parts. For the modulo scheduler, when the
+/// merged form's tuples make a pipeline unallocatable. Returns the number
+/// split.
+unsigned splitCoalesced(Block &block);
+
+/// Whether `block` holds an access `coalesceAccesses` made.
+bool hasCoalesced(Block &block);
+
 /// The modulo scheduler's bound for `loop`, max(RecMII, ResMII), or nothing
 /// when its problem cannot be built.
 std::optional<int64_t> loopBound(lvx_scf::ForOp loop, bool addressAnalysis);

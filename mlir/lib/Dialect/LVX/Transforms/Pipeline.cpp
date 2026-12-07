@@ -1202,14 +1202,61 @@ LogicalResult PipelineBuilder::emitRuntime() {
 /// stripped of the schedule's attributes. Refuses what the construction
 /// cannot build, with a diagnostic, before changing anything; a schedule of
 /// one stage is left alone.
+/// `dates` with each `lvx.lane` moved to its source's date and each
+/// `lvx.concat` to its last part's.
+///
+/// Both emit nothing -- the allocator places a lane in its tuple and a part
+/// in its concat -- so their dates matter only for the stage they fall in,
+/// which decides what crosses a stage boundary as a carried version. Dated
+/// by the schedule, a lane of a long-latency `lo` lands a stage after the
+/// load and the whole quad is carried; a tied consumer of one lane (an
+/// accumulator, after -lvx-coalesce) then writes into a quad that is still
+/// read whole, which the allocator rightly refuses. Dated with its source,
+/// the lane is carried instead, as the pair it is. Moving a lane earlier and
+/// a concat no later than its parts only loosens their consumers' arcs: the
+/// load's latency is on the lane's consumers already, through the lane.
+static SmallVector<int64_t> alignViewDates(lvx_scf::ForOp loop,
+                                           ArrayRef<int64_t> dates) {
+  SmallVector<int64_t> out(dates);
+  DenseMap<Operation *, unsigned> index;
+  for (auto [i, op] :
+       llvm::enumerate(loop.getBody()->without_terminator()))
+    index[&op] = i;
+  auto dateOf = [&](Value v) -> std::optional<int64_t> {
+    auto it = index.find(v.getDefiningOp());
+    if (it == index.end() || it->second >= out.size())
+      return std::nullopt;
+    return out[it->second];
+  };
+  // Block order: a view of a view sees its source's final date.
+  for (auto [i, op] :
+       llvm::enumerate(loop.getBody()->without_terminator())) {
+    if (i >= out.size())
+      break;
+    if (auto lane = dyn_cast<LaneOp>(op)) {
+      if (std::optional<int64_t> d = dateOf(lane.getSource()))
+        out[i] = *d;
+    } else if (auto concat = dyn_cast<ConcatOp>(op)) {
+      std::optional<int64_t> last;
+      for (Value part : concat.getParts())
+        if (std::optional<int64_t> d = dateOf(part))
+          last = std::max(last.value_or(*d), *d);
+      if (last && *last < out[i])
+        out[i] = *last;
+    }
+  }
+  return out;
+}
+
 static LogicalResult buildPipeline(lvx_scf::ForOp loop,
-                                   ArrayRef<int64_t> dates, int64_t ii,
+                                   ArrayRef<int64_t> scheduled, int64_t ii,
                                    bool keepDates = false,
                                    bool unmaskTail = true) {
   std::optional<int64_t> step = constantOf(loop.getStep());
   if (!step || *step <= 0 || !llvm::isPowerOf2_64(*step))
     return loop.emitError("software pipelining needs a constant power-of-two "
                           "step: the trip count is a shift");
+  SmallVector<int64_t> dates = alignViewDates(loop, scheduled);
   PipelineBuilder builder(loop, dates, ii, boundsOf(loop), *step, keepDates,
                           unmaskTail);
   if (builder.getNumStages() <= 1)
@@ -1320,9 +1367,13 @@ struct LVXPipelinePass : public lvx::impl::LVXPipelinePassBase<LVXPipelinePass> 
 bool mlir::lvx::pipelineAllocates(lvx_scf::ForOp loop,
                                   ArrayRef<int64_t> dates, int64_t ii,
                                   unsigned maxRegisters) {
-  // A trial's refusals are its answer, not the user's errors.
-  ScopedDiagnosticHandler quiet(loop.getContext(),
-                                [](Diagnostic &) { return success(); });
+  // A trial's refusals are its answer, not the user's errors -- but under
+  // -debug-only=lvx-pipeline they say why a period was refused.
+  ScopedDiagnosticHandler quiet(loop.getContext(), [](Diagnostic &d) {
+    LLVM_DEBUG(llvm::dbgs() << "lvx-pipeline: trial: " << d.getLocation()
+                            << ": " << d.str() << "\n");
+    return success();
+  });
   AllocationStats before, after;
   bool baseline;
   {
@@ -1330,10 +1381,16 @@ bool mlir::lvx::pipelineAllocates(lvx_scf::ForOp loop,
     baseline = succeeded(allocateRegisters(trial.func, maxRegisters, &before));
   }
   Trial trial(loop);
-  if (failed(buildPipeline(trial.loop, dates, ii)))
+  if (failed(buildPipeline(trial.loop, dates, ii))) {
+    LLVM_DEBUG(llvm::dbgs() << "lvx-pipeline: at II = " << ii
+                            << " the pipeline cannot be built\n");
     return false;
-  if (failed(allocateRegisters(trial.func, maxRegisters, &after)))
+  }
+  if (failed(allocateRegisters(trial.func, maxRegisters, &after))) {
+    LLVM_DEBUG(llvm::dbgs() << "lvx-pipeline: at II = " << ii
+                            << " the pipeline does not allocate\n");
     return !baseline; // no worse than a function that cannot allocate anyway
+  }
   if (!baseline)
     return true;
   LLVM_DEBUG(llvm::dbgs() << "lvx-pipeline: at II = " << ii << " "

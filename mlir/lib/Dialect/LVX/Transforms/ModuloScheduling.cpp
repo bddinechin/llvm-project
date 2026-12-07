@@ -22,6 +22,7 @@
 #include "mlir/Dialect/LVX/IR/LVXLatency.h"
 #include "mlir/Dialect/LVX/IR/LVXTiedOperands.h"
 #include "mlir/Dialect/LVX/IR/RegisterUnits.h"
+#include "mlir/Dialect/LVX/Transforms/Coalesce.h"
 #include "mlir/Dialect/LVX/Transforms/Passes.h"
 #include "mlir/Dialect/LVX/Transforms/Pipeline.h"
 #include "mlir/Dialect/LVXFunc/IR/LVXFunc.h"
@@ -579,19 +580,16 @@ LogicalResult mlir::lvx::moduloScheduleFunction(lvx_func::FuncOp func,
       loops.push_back(loop);
   });
 
-  for (lvx_scf::ForOp loop : loops) {
-    if (loop.getBody()->without_terminator().empty() ||
-        loop->hasAttr(kUnrollRemainderAttr))
-      continue;
-    FailureOr<ModuloProblem> p = ModuloProblem::build(loop, o.addressAnalysis);
+  // One loop's schedule, from the engine asked for, and DSP if that fails.
+  auto attempt = [&](lvx_scf::ForOp loop, FailureOr<ModuloProblem> &p,
+                     std::optional<ModuloSchedule> &s,
+                     std::string &why) -> LogicalResult {
+    p = ModuloProblem::build(loop, o.addressAnalysis);
     if (failed(p))
       return failure();
-
     std::unique_ptr<ModuloEngine> engine =
         o.engine == "rcms" ? createRCMSEngine(*p, o.rcms) : createDSPEngine(*p);
-    std::string why;
-    std::optional<ModuloSchedule> s =
-        scheduleLoop(*p, *engine, o.maxRegisters, why);
+    s = scheduleLoop(*p, *engine, o.maxRegisters, why);
 
     // DSP is what runs when the solver fails: it needs nothing outside the
     // compiler, so it is the incumbent an RCMS answer has to replace.
@@ -603,6 +601,48 @@ LogicalResult mlir::lvx::moduloScheduleFunction(lvx_func::FuncOp func,
           << why << "); " << (s ? "dsp's is taken" : "nor did dsp");
       if (!s)
         why = dspWhy;
+    }
+    return success();
+  };
+
+  for (lvx_scf::ForOp loop : loops) {
+    if (loop.getBody()->without_terminator().empty() ||
+        loop->hasAttr(kUnrollRemainderAttr))
+      continue;
+    FailureOr<ModuloProblem> p = failure();
+    std::optional<ModuloSchedule> s;
+    std::string why;
+    if (failed(attempt(loop, p, s, why)))
+      return failure();
+
+    // -lvx-coalesce merged accesses because they lowered the bound, but the
+    // merged halves are tuples the allocator must place whole, and a
+    // pipeline's in-flight iterations can make them unallocatable (spilling
+    // a coalesced group is not implemented). Short of the bound, try the
+    // loop with its merges split back, and keep the lower period -- the
+    // merged form on a tie.
+    if (hasCoalesced(*loop.getBody()) && (!s || s->ii > p->lower())) {
+      OpBuilder b(loop);
+      auto split = cast<lvx_scf::ForOp>(b.clone(*loop));
+      FailureOr<ModuloProblem> sp = failure();
+      std::optional<ModuloSchedule> ss;
+      std::string splitWhy;
+      if (splitCoalesced(*split.getBody()) &&
+          succeeded(attempt(split, sp, ss, splitWhy)) && ss &&
+          (!s || ss->ii < s->ii)) {
+        loop.emitRemark("coalesced accesses split: period ")
+            << ss->ii << " against "
+            << (s ? Twine(s->ii).str() : std::string("none"))
+            << " merged";
+        loop.replaceAllUsesWith(split.getResults());
+        loop.erase();
+        loop = split;
+        p = std::move(sp);
+        s = ss;
+        why = splitWhy;
+      } else {
+        split.erase();
+      }
     }
     DEBUG_WITH_TYPE("lvx-unroll-bound",
                     traceUnrollBounds(*p, s ? std::optional<int64_t>(s->ii)
