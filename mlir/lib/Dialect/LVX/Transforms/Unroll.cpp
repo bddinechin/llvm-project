@@ -355,8 +355,6 @@ struct LVXUnrollPass : public lvx::impl::LVXUnrollPassBase<LVXUnrollPass> {
       Value ub = b.create<LiOp>(loc, t, i64(lb + main * u * step));
       lvx_scf::ForOp unrolled = buildUnrolled(b, loop, step, u, ub);
       foldAndShare(unrolled);
-    if (coalesce)
-      coalesceLoop(unrolled, addressAnalysis);
       if (coalesce)
         coalesceLoop(unrolled, addressAnalysis);
       b.setInsertionPointAfter(unrolled);
