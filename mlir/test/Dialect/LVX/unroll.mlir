@@ -7,6 +7,8 @@
 // RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-unroll{coalesce=0}))' | FileCheck %s --check-prefix=NOCO
 // RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-unroll{factor=4}))' | FileCheck %s --check-prefix=LOOP
 // RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-unroll{factor=4 remainder=superblock}))' | FileCheck %s --check-prefix=SB
+// RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-unroll{factor=2 remainder=guard coalesce=0}))' | FileCheck %s --check-prefix=GUARD
+// RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-unroll{factor=2 remainder=guard coalesce=0},lvx-modulo-schedule{engine=dsp},lvx-pipeline))' | FileCheck %s --check-prefix=GPIPE
 
 // AUTO-LABEL: lvx_func.func @saxpy
 // AUTO: %[[STEP:.*]] = lvx.li 2 : i64
@@ -84,6 +86,37 @@
 // SB-NEXT: lvx_scf.break [%[[L]]] %[[S1]]
 // SB: %[[S2:.*]] = lvx.addd %[[S1]]
 // SB: lvx_scf.break [%[[L]]] %[[S2]]
+
+// remainder=guard: ceil(n / 2) trips and no remainder loop. Copy 1 is the
+// dead one of the last trip when n is odd: its loads are `.s`, which cannot
+// fault one element past the end, and its store is guarded on n - i - 1.
+// GUARD-LABEL: lvx_func.func @saxpy_n
+// GUARD: %[[M:.*]] = lvx.sbfd
+// GUARD-NEXT: %[[M1:.*]] = lvx.addd_i %[[M]], 1
+// GUARD-NEXT: lvx.srsd_i %[[M1]], 1
+// GUARD: lvx_scf.for
+// GUARD-NEXT: ^bb0(%[[I:.*]]: !lvx.reg):
+// GUARD: lvx.lwz %{{.*}}, 0 :
+// GUARD: lvx.sw %{{.*}}, 0 :
+// GUARD: %[[LEFT:.*]] = lvx.sbfd %[[I]], %[[N:.*]] :
+// GUARD-NEXT: %[[C:.*]] = lvx.addd_i %[[LEFT]], -1
+// GUARD-NEXT: lvx.lwz s %{{.*}}, 4
+// GUARD-NEXT: lvx.lwz s %{{.*}}, 4
+// GUARD-NEXT: lvx.ffmaw
+// GUARD-NEXT: lvx.guarded dgtz %[[C]] {lvx.tail_guard}
+// GUARD-NEXT: lvx.sw %{{.*}}, 4
+// GUARD-NOT: lvx.unroll_remainder
+// GUARD: lvx_func.return
+//
+// The run-time pipeline takes the guard for the loop tail's: the kernel,
+// which holds no instance of the last trip, stores plain and neither
+// computes nor carries the condition; the drains keep it.
+// GPIPE-LABEL: lvx_func.func @saxpy_n
+// GPIPE: lvx_scf.for {{.*}} iter_args(
+// GPIPE-NOT: lvx.guarded
+// GPIPE-NOT: lvx.sbfd
+// GPIPE: } {lvx.kernel_period = 12 : i64}
+// GPIPE: lvx.guarded dgtz
 
 // LOOP-LABEL: lvx_func.func @safelen
 // LOOP: {lvx.safelen = 2 : i64}
@@ -191,5 +224,22 @@ lvx_func.func @safelen(%x: !lvx.reg<r0>) {
     lvx.sd %v, %p, 8 : i64 : (!lvx.reg, !lvx.reg)
     lvx_scf.yield
   } {lvx.safelen = 5 : i64}
+  lvx_func.return
+}
+
+lvx_func.func @saxpy_n(%x: !lvx.reg<r0>, %y: !lvx.reg<r1>, %a: !lvx.reg<r2>, %n: !lvx.reg<r3>) {
+  %lo = lvx.li 0 : i64 : !lvx.reg
+  %hi = lvx.mv %n : (!lvx.reg<r3>) -> !lvx.reg
+  %st = lvx.li 1 : i64 : !lvx.reg
+  lvx_scf.for %lo : !lvx.reg to %hi : !lvx.reg step %st : !lvx.reg {
+  ^bb0(%i: !lvx.reg):
+    %px = lvx.addx4d %i, %x : (!lvx.reg, !lvx.reg<r0>) -> !lvx.reg
+    %vx = lvx.lwz %px, 0 : i64 {lvx.object = array<i64: 0, 0>} : (!lvx.reg) -> !lvx.reg
+    %py = lvx.addx4d %i, %y : (!lvx.reg, !lvx.reg<r1>) -> !lvx.reg
+    %vy = lvx.lwz %py, 0 : i64 {lvx.object = array<i64: 1, 1>} : (!lvx.reg) -> !lvx.reg
+    %r = lvx.ffmaw %a, %vx, %vy : (!lvx.reg<r2>, !lvx.reg, !lvx.reg) -> !lvx.reg
+    lvx.sw %r, %py, 0 : i64 {lvx.object = array<i64: 1, 1>} : (!lvx.reg, !lvx.reg)
+    lvx_scf.yield
+  }
   lvx_func.return
 }

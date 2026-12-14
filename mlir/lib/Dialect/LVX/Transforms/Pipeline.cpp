@@ -222,13 +222,30 @@ static bool isLoopTailMask(Value mask, lvx_scf::ForOp loop, int64_t step) {
          sameBound(sub.getRhs(), ub);
 }
 
-/// The mask of a masked access, or null.
+/// The mask of a masked access, the condition of a guard, or null.
 static Value maskOf(Operation *op) {
   if (auto ml = dyn_cast<MaskedLoadOp>(op))
     return ml.getMask();
   if (auto ms = dyn_cast<MaskedStoreOp>(op))
     return ms.getMask();
+  if (auto guarded = dyn_cast<GuardedOp>(op))
+    if (guarded.getExecpred() == BcuCond::dgtz)
+      return guarded.getCondition();
   return Value();
+}
+
+/// Whether `op`'s mask (`maskOf`) is the loop tail's: a `taild` on a masked
+/// access, a tail guard on a guarded one.
+static bool isTailMasked(Operation *op, lvx_scf::ForOp loop, int64_t step) {
+  Value mask = maskOf(op);
+  if (!mask)
+    return false;
+  // A guard says it is the tail's (`kTailGuardAttr`): its condition tests
+  // the bound before unrolling, which no pattern here can relate to the
+  // loop's own.
+  if (isa<GuardedOp>(op))
+    return op->hasAttr(kTailGuardAttr);
+  return isLoopTailMask(mask, loop, step);
 }
 
 static std::optional<Bounds> boundsOf(lvx_scf::ForOp loop) {
@@ -566,8 +583,7 @@ LogicalResult PipelineBuilder::plan() {
   // kernel of one trip peels to none, and the pipeline is straight-line
   // code: a hardware loop counted to one is only its overhead.
   auto isTailMasked = [&](Operation *op) {
-    Value mask = maskOf(op);
-    return mask && isLoopTailMask(mask, loop, step);
+    return ::isTailMasked(op, loop, step);
   };
   auto lastIterFull = [&] {
     int64_t lastIter = firstKernelExit + kernelTrips * unroll - 1;
@@ -932,6 +948,10 @@ Operation *PipelineBuilder::cloneUnmasked(OpBuilder &b, Operation *op,
 
 Operation *PipelineBuilder::cloneUnmaskedAccess(OpBuilder &b, Operation *op,
                                                 IRMapping &map) {
+  // A tail guard's instruction, unguarded: its operands are the region's
+  // captures, which the caller mapped (`readsOf`).
+  if (auto guarded = dyn_cast<GuardedOp>(op))
+    return b.clone(*guarded.guardedOp(), map);
   Location loc = op->getLoc();
   if (auto ml = dyn_cast<MaskedLoadOp>(op)) {
     Value base = map.lookupOrDefault(ml.getBase());

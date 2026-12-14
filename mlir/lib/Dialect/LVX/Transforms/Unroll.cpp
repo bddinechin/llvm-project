@@ -34,6 +34,7 @@
 #include "mlir/IR/Dominance.h"
 #include "mlir/IR/IRMapping.h"
 #include "mlir/IR/PatternMatch.h"
+#include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Transforms/CSE.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "llvm/Support/Debug.h"
@@ -216,6 +217,79 @@ static SmallVector<Value> cloneBody(OpBuilder &b, lvx_scf::ForOp loop, Value iv,
   });
 }
 
+/// Whether `op` reads memory and writes none -- a load, which alone has a
+/// `variant` (UncachedLoads.cpp).
+static bool isLoad(Operation *op) {
+  auto iface = dyn_cast<MemoryEffectOpInterface>(op);
+  return iface && iface.hasEffect<MemoryEffects::Read>() &&
+         !iface.hasEffect<MemoryEffects::Write>();
+}
+
+/// Whether the op's ODS declares a `variant`, asked of the registered op as
+/// UncachedLoads.cpp does: the loads are generated.
+static bool acceptsVariant(Operation *op) {
+  if (auto info = op->getName().getRegisteredInfo())
+    return llvm::is_contained(info->getAttributeNames(), "variant");
+  return false;
+}
+
+/// Why `loop`'s tail copies cannot be guarded (`remainder=guard`), or nothing.
+/// A guard holds an instruction with no result, so what a dead copy may do
+/// is limited to what a false guard or a dismissible load leaves unseen: pure
+/// ops, loads with a speculative form, and stores. A carried value is out --
+/// the dead copy would update it.
+static std::optional<StringRef> unguardable(lvx_scf::ForOp loop) {
+  if (!loop.getInitArgs().empty())
+    return StringRef("a loop-carried value");
+  for (Operation &op : loop.getBody()->without_terminator()) {
+    if (op.getNumRegions())
+      return StringRef("an operation with a region");
+    if (isMemoryEffectFree(&op))
+      continue;
+    if (isLoad(&op)) {
+      if (!acceptsVariant(&op))
+        return StringRef("a load with no speculative form");
+      continue;
+    }
+    if (op.getNumResults() != 0)
+      return StringRef("a side effect with a result");
+  }
+  return std::nullopt;
+}
+
+/// A tail copy of `loop`'s body: as `cloneBody`, but the copy may be the dead
+/// one of the last trip. Each store runs under `guard.dgtz cond`, `cond`
+/// being ub - (iv + j * step), positive exactly when the copy's iteration
+/// exists; each load is made dismissible (`.s`, or `.us` for an uncached
+/// one), so reading past the end cannot fault. `unguardable` has admitted
+/// the body.
+static void cloneGuardedBody(OpBuilder &b, lvx_scf::ForOp loop, Value iv,
+                             Value cond) {
+  IRMapping map;
+  map.map(loop.getInductionVar(), iv);
+  for (Operation &op : loop.getBody()->without_terminator()) {
+    if (isMemoryEffectFree(&op)) {
+      b.clone(op, map);
+      continue;
+    }
+    if (isLoad(&op)) {
+      Operation *c = b.clone(op, map);
+      auto v = op.getAttrOfType<VariantAttr>("variant");
+      bool uncached =
+          v && (v.getValue() == Variant::u || v.getValue() == Variant::us);
+      c->setAttr("variant", VariantAttr::get(b.getContext(), uncached
+                                                               ? Variant::us
+                                                               : Variant::s));
+      continue;
+    }
+    auto guarded = b.create<GuardedOp>(op.getLoc(), BcuCond::dgtz, cond);
+    guarded->setAttr(kTailGuardAttr, b.getUnitAttr());
+    Block *body = new Block();
+    guarded.getBody().push_back(body);
+    OpBuilder::atBlockEnd(body).clone(op, map);
+  }
+}
+
 /// The loop's discardable attributes, `lvx.safelen` divided by `factor`.
 static void copyLoopAttrs(lvx_scf::ForOp from, lvx_scf::ForOp to,
                           unsigned factor) {
@@ -253,6 +327,36 @@ static lvx_scf::ForOp buildUnrolled(OpBuilder &b, lvx_scf::ForOp loop,
   for (unsigned k = 0; k != factor; ++k)
     carried = cloneBody(bb, loop, addConstant(bb, loc, iv, k * step), carried);
   bb.create<lvx_scf::YieldOp>(loc, carried);
+  return unrolled;
+}
+
+/// `buildUnrolled` for `remainder=guard`: copy 0 as it is, copy k >= 1 by
+/// `cloneGuardedBody` on ub - iv - k * step. `ub` is the unrolled loop's
+/// bound, rounded up, so the last trip may hold dead copies; the guards test
+/// the original loop's.
+static lvx_scf::ForOp buildGuarded(OpBuilder &b, lvx_scf::ForOp loop,
+                                   int64_t step, unsigned factor, Value ub) {
+  Location loc = loop.getLoc();
+  Value newStep = b.create<LiOp>(loc, loop.getStep().getType(),
+                                 b.getI64IntegerAttr(step * factor));
+  auto unrolled = b.create<lvx_scf::ForOp>(loc, TypeRange{},
+                                           loop.getLowerBound(), ub, newStep,
+                                           ValueRange{});
+  copyLoopAttrs(loop, unrolled, factor);
+  Block *body = new Block();
+  unrolled.getRegion().push_back(body);
+  body->addArgument(loop.getInductionVar().getType(),
+                    loop.getInductionVar().getLoc());
+
+  OpBuilder bb = OpBuilder::atBlockEnd(body);
+  Value iv = body->getArgument(0);
+  cloneBody(bb, loop, iv, ValueRange{});
+  // `sbfd(iv, ub)` is ub - iv: sbf subtracts its first source.
+  Value left = bb.create<SbfdOp>(loc, iv.getType(), iv, loop.getUpperBound());
+  for (unsigned k = 1; k != factor; ++k)
+    cloneGuardedBody(bb, loop, addConstant(bb, loc, iv, k * step),
+                     addConstant(bb, loc, left, -int64_t(k) * step));
+  bb.create<lvx_scf::YieldOp>(loc, ValueRange{});
   return unrolled;
 }
 
@@ -378,13 +482,30 @@ struct LVXUnrollPass : public lvx::impl::LVXUnrollPassBase<LVXUnrollPass> {
       m = b.create<AdddImmOp>(loc, t, m, i64(step - 1));
       m = b.create<SrsdImmOp>(loc, t, m, i64(llvm::Log2_64(step)));
     }
+    // `guard` rounds the trips up, ceil(m / u), and leaves no remainder: the
+    // last trip's copies past the count are dead, their stores guarded.
+    bool guard = remainder == "guard";
+    if (guard)
+      if (std::optional<StringRef> why = unguardable(loop)) {
+        LLVM_DEBUG(llvm::dbgs() << "lvx-unroll: " << loop.getLoc()
+                                << " remainder=guard declined (" << *why
+                                << "); the remainder loop instead\n");
+        guard = false;
+      }
+    if (guard)
+      m = addConstant(b, loc, m, int64_t(u) - 1);
     Value q = b.create<SrsdImmOp>(loc, t, m, i64(llvm::Log2_32(u)));
     Value span = b.create<SlldImmOp>(loc, t, q, i64(llvm::Log2_64(step * u)));
     Value mid = b.create<AdddOp>(loc, t, loop.getLowerBound(), span);
-    lvx_scf::ForOp unrolled = buildUnrolled(b, loop, step, u, mid);
+    lvx_scf::ForOp unrolled = guard ? buildGuarded(b, loop, step, u, mid)
+                                    : buildUnrolled(b, loop, step, u, mid);
     foldAndShare(unrolled);
     if (coalesce)
       coalesceLoop(unrolled, addressAnalysis);
+    if (guard) {
+      loop.erase(); // no results: `unguardable` refuses iter_args
+      return;
+    }
 
     b.setInsertionPointAfter(unrolled);
     if (remainder == "superblock") {
@@ -441,9 +562,10 @@ struct LVXUnrollPass : public lvx::impl::LVXUnrollPassBase<LVXUnrollPass> {
         continue;
       }
       std::optional<int64_t> trip = constantTripCount(loop);
-      if (remainder != "loop" && remainder != "superblock") {
-        getOperation().emitError("lvx-unroll: remainder must be `loop` or "
-                                 "`superblock`, not `")
+      if (remainder != "loop" && remainder != "superblock" &&
+          remainder != "guard") {
+        getOperation().emitError("lvx-unroll: remainder must be `loop`, "
+                                 "`superblock` or `guard`, not `")
             << remainder << "`";
         return signalPassFailure();
       }

@@ -81,6 +81,12 @@ constexpr int64_t kIvdepSafelen = 2147483647;
 /// run-time trip count, fewer trips than the factor. Not worth pipelining,
 /// and not pipelined.
 constexpr llvm::StringLiteral kUnrollRemainderAttr = "lvx.unroll_remainder";
+/// On an `lvx.guarded` in a loop: the guard is true on every trip of its loop
+/// but the last -- `-lvx-unroll remainder=guard`'s tail copies, whose guard
+/// tests the original bound, which the unrolled loop's rounded-up bound
+/// passes by less than one trip. `-lvx-pipeline` drops it in the kernel,
+/// which holds no instance of the last trip, as it drops a `taild` mask.
+constexpr llvm::StringLiteral kTailGuardAttr = "lvx.tail_guard";
 /// The farthest memory arc carried as an arc; GCC's LVX_LMS_MAX_DELTA.
 constexpr int64_t kMaxMemoryDistance = 8;
 

@@ -421,7 +421,17 @@ def LVXUnrollPass : Pass<"lvx-unroll", "::mlir::lvx_func::FuncOp"> {
     by the pipeliner. `superblock` expands the remainder into factor - 1
     copies of the body in one `lvx_scf.loop`, copy j behind a `dlez` exit on
     ub - (mid + j * step): one block with forward exits, for the acyclic
-    scheduler. `lvx.safelen` s becomes floor(s / factor), the IVDEP sentinel
+    scheduler. `guard` leaves no remainder: the unrolled loop runs
+    ceil(trip / factor) times, and copy j >= 1 is the dead copy of the last
+    trip when the count is short -- its stores `lvx.guarded dgtz` on
+    (ub - iv) - j * step, its loads made speculative (`.s`, `.us`), which do
+    not fault one element past the end. `-lvx-pipeline` treats that guard as
+    the loop tail's, as it does a `taild` mask: the kernel holds no instance
+    of the last iteration and issues the stores plain. A loop with
+    `iter_args`, or a side effect with a result, takes `loop` instead: a guard
+    holds no result, so a dead copy would update the carried value. The dead
+    copy's other ops still execute, so its FP can raise flags.
+    `lvx.safelen` s becomes floor(s / factor), the IVDEP sentinel
     kept and a result below 2 dropped (memory aliasing
     note, section 5.1).
   }];
@@ -435,8 +445,10 @@ def LVXUnrollPass : Pass<"lvx-unroll", "::mlir::lvx_func::FuncOp"> {
            "No unrolled body larger than this many operations">,
     Option<"remainder", "remainder", "std::string", /*default=*/"\"loop\"",
            "A run-time count's remainder: `loop`, the original loop marked "
-           "lvx.unroll_remainder, or `superblock`, factor - 1 copies of the "
-           "body in one lvx_scf.loop, each behind its exit test">,
+           "lvx.unroll_remainder, `superblock`, factor - 1 copies of the "
+           "body in one lvx_scf.loop, each behind its exit test, or `guard`, "
+           "none: ceil(trip / factor) trips, the tail copies' stores guarded "
+           "and their loads speculative">,
     Option<"addressAnalysis", "address-analysis", "bool",
            /*default=*/"true",
            "Build the candidates' problems with the address analysis, as "
