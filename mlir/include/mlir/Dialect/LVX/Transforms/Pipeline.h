@@ -37,6 +37,18 @@ bool pipelineAllocates(lvx_scf::ForOp loop, ArrayRef<int64_t> dates,
                        int64_t ii,
                        unsigned maxRegisters = kDefaultMaxRegisters);
 
+/// Every value `op` reads, as `fn(value, reader, operandIndex)` with `reader`
+/// the instruction that reads it: an `lvx.guarded` reads its condition itself
+/// (operand 0, at RR, as the prefix does) and its instruction's operands
+/// through its region, where they are captured rather than passed -- a walk
+/// over `getOperands()` alone sees the condition and nothing else.
+void forEachRead(Operation *op,
+                 function_ref<void(Value, Operation *, unsigned)> fn);
+
+/// The values `op` reads, as `forEachRead` gives them: what a clone of `op`
+/// needs mapped.
+SmallVector<Value> readsOf(Operation *op);
+
 } // namespace lvx
 } // namespace mlir
 

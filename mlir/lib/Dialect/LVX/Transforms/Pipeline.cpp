@@ -113,6 +113,28 @@ namespace lvx {
 using namespace mlir;
 using namespace mlir::lvx;
 
+void mlir::lvx::forEachRead(
+    Operation *op, function_ref<void(Value, Operation *, unsigned)> fn) {
+  if (auto guarded = dyn_cast<GuardedOp>(op)) {
+    fn(guarded.getCondition(), op, 0);
+    Operation *insn = guarded.guardedOp();
+    for (auto [k, operand] : llvm::enumerate(insn->getOperands()))
+      fn(operand, insn, k);
+    return;
+  }
+  for (auto [k, operand] : llvm::enumerate(op->getOperands()))
+    fn(operand, op, k);
+}
+
+SmallVector<Value> mlir::lvx::readsOf(Operation *op) {
+  SmallVector<Value> reads;
+  forEachRead(op, [&](Value v, Operation *, unsigned) {
+    if (!llvm::is_contained(reads, v))
+      reads.push_back(v);
+  });
+  return reads;
+}
+
 namespace {
 
 /// The schedule `-lvx-decomposed-pipeline` writes: a date per operation and
@@ -396,13 +418,17 @@ LogicalResult PipelineBuilder::computeUnroll() {
   // Readers of each body value, with the iteration they read it in.
   DenseMap<Value, SmallVector<std::tuple<unsigned, unsigned, unsigned>>>
       readers; // value -> (reader op, operand, distance)
+  // A guarded instruction's reads count too (`forEachRead`). It has no result,
+  // so it ties nothing: its reads are recorded with no operand to match.
+  constexpr unsigned kUntied = ~0u;
   for (auto [r, op] : llvm::enumerate(ops))
-    for (OpOperand &use : op->getOpOperands()) {
-      Read rd = readOf(use.get());
+    forEachRead(op, [&](Value v, Operation *reader, unsigned k) {
+      Read rd = readOf(v);
       if (rd.kind == Read::Body)
-        readers[rd.value].push_back(
-            {static_cast<unsigned>(r), use.getOperandNumber(), rd.distance});
-    }
+        readers[rd.value].push_back({static_cast<unsigned>(r),
+                                     reader == op ? k : kUntied,
+                                     rd.distance});
+    });
 
   unsigned need = 1;
   for (auto [d, op] : llvm::enumerate(ops))
@@ -457,7 +483,7 @@ LogicalResult PipelineBuilder::plan() {
   // Every read must come after what it reads, in walk order: that is what a
   // schedule is, and what lets each instance find its operands emitted.
   for (auto [r, op] : llvm::enumerate(ops))
-    for (Value operand : op->getOperands()) {
+    for (Value operand : readsOf(op)) {
       Read rd = readOf(operand);
       if (rd.kind != Read::Body)
         continue;
@@ -615,7 +641,7 @@ LogicalResult PipelineBuilder::plan() {
   if (kernelTrips > 0) {
     DenseMap<Value, SmallVector<std::pair<unsigned, unsigned>>> readers;
     for (auto [r, op] : llvm::enumerate(ops))
-      for (Value operand : op->getOperands()) {
+      for (Value operand : readsOf(op)) {
         Read rd = readOf(operand);
         if (rd.kind == Read::Body)
           readers[rd.value].push_back({static_cast<unsigned>(r), rd.distance});
@@ -732,7 +758,7 @@ void PipelineBuilder::emitStraight(OpBuilder &b, const Slot &s) {
       plainMask = maskOf(op);
   }
   IRMapping map;
-  for (Value operand : op->getOperands())
+  for (Value operand : readsOf(op))
     if (operand != plainMask)
       if (Value v = straight(b, operand, s.iter))
         map.map(operand, v);
@@ -781,7 +807,7 @@ FailureOr<lvx_scf::ForOp> PipelineBuilder::buildKernel(OpBuilder &b,
   int64_t ivFirst = std::numeric_limits<int64_t>::max();
   for (const Slot &s : window)
     if (s.op != loopback())
-      for (Value operand : ops[s.op]->getOperands())
+      for (Value operand : readsOf(ops[s.op]))
         if (readOf(operand).kind == Read::Induction)
           ivFirst = std::min(ivFirst, s.iter);
   if (ivFirst == std::numeric_limits<int64_t>::max())
@@ -839,7 +865,7 @@ FailureOr<lvx_scf::ForOp> PipelineBuilder::buildKernel(OpBuilder &b,
     // An unmasked access does not read its mask, which need not be held.
     Value plainMask = unmasked.contains(op) ? maskOf(op) : Value();
     IRMapping map;
-    for (Value operand : op->getOperands()) {
+    for (Value operand : readsOf(op)) {
       if (operand == plainMask)
         continue;
       Read rd = readOf(operand);
@@ -953,9 +979,11 @@ void PipelineBuilder::dateKernel(lvx_scf::ForOp kernel) {
       for (OpOperand &use : res.getUses()) {
         Operation *user = body->findAncestorOpInBlock(*use.getOwner());
         std::optional<int64_t> c = user ? cycleOf(user) : std::nullopt;
+        // The latency is to the instruction that reads it, a guarded one
+        // included; the cycle is its guard's.
         if (c)
           cycle = std::min(cycle, *c - rawLatencyOf(&op, res.getResultNumber(),
-                                                    user,
+                                                    use.getOwner(),
                                                     use.getOperandNumber()));
       }
     if (cycle == std::numeric_limits<int64_t>::max())

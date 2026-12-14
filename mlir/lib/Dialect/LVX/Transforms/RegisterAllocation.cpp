@@ -983,9 +983,12 @@ static std::optional<KernelOccupancy> kernelOccupancyOf(const AllocItem &item) {
     int64_t write = *defCycle + writeCycleOf(def, res.getResultNumber());
     int64_t last = write;
     for (OpOperand &use : m.value.getUses()) {
+      // A guarded instruction reads at its own cycle within its guard's.
       Operation *user = use.getOwner();
-      std::optional<int64_t> c = cycleOf(user);
-      if (user->getBlock() != occ.body || !c)
+      Operation *issued = occ.body ? occ.body->findAncestorOpInBlock(*user)
+                                   : nullptr;
+      std::optional<int64_t> c = issued ? cycleOf(issued) : std::nullopt;
+      if (!issued || (issued != user && !isa<GuardedOp>(issued)) || !c)
         return std::nullopt;
       last = std::max<int64_t>(
           last, *c + readCycleOf(user, use.getOperandNumber()));

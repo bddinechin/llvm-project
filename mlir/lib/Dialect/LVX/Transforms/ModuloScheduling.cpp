@@ -105,15 +105,18 @@ FailureOr<ModuloProblem> ModuloProblem::build(lvx_scf::ForOp loop,
   // Flow dependences. A value arriving through an `iter_arg` is produced by
   // the previous iteration's yield operand, hence an arc of distance one --
   // the recurrence that bounds the period.
+  //
+  // A guarded instruction reads its operands through the guard's region
+  // (`forEachRead`), at its own cycles; the guard reads its condition at RR,
+  // where the prefix does (Schedule.cpp's `unitAccessesOf`).
   for (unsigned j = 0; j != p.ops.size(); ++j) {
-    Operation *use = p.ops[j];
-    for (auto [k, operand] : llvm::enumerate(use->getOperands())) {
+    forEachRead(p.ops[j], [&](Value operand, Operation *reader, unsigned k) {
       Operation *def = operand.getDefiningOp();
       int64_t omega = 0;
       unsigned resultIdx = 0;
       if (auto arg = dyn_cast<BlockArgument>(operand)) {
         if (arg.getOwner() != loop.getBody() || arg.getArgNumber() == 0)
-          continue; // the induction variable, or something from outside
+          return; // the induction variable, or something from outside
         Value yielded = yield.getOperand(arg.getArgNumber() - 1);
         def = yielded.getDefiningOp();
         omega = 1;
@@ -123,10 +126,15 @@ FailureOr<ModuloProblem> ModuloProblem::build(lvx_scf::ForOp loop,
         resultIdx = cast<OpResult>(operand).getResultNumber();
       }
       if (!def || !index.count(def))
-        continue;
-      arc(index[def], j, rawLatencyOf(def, resultIdx, use, k), omega,
-          ModuloArcKind::RegRaw, readCycleOf(use, k));
-    }
+        return;
+      bool condition = isa<GuardedOp>(reader);
+      int64_t read = condition ? 1 : readCycleOf(reader, k);
+      int64_t latency =
+          condition ? std::max<int64_t>(
+                          1, int64_t(writeCycleOf(def, resultIdx)) - read)
+                    : rawLatencyOf(def, resultIdx, reader, k);
+      arc(index[def], j, latency, omega, ModuloArcKind::RegRaw, read);
+    });
   }
 
   // Ties. An operand read through the destination shares the result's
