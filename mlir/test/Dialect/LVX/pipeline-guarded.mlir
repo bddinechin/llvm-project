@@ -1,4 +1,5 @@
 // RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-modulo-schedule{engine=dsp},lvx-pipeline))' | FileCheck %s
+// RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-modulo-schedule{engine=dsp},lvx-pipeline))' | FileCheck %s --check-prefix=TAGS
 // RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-modulo-schedule{engine=dsp}))' -debug-only=lvx-modulo-schedule 2>&1 >/dev/null | FileCheck %s --check-prefix=ARCS
 // REQUIRES: asserts
 
@@ -15,15 +16,25 @@
 
 // ARCS: lvx-modulo-schedule: dsp: 5 operations and the induction, 8 arcs
 
+// Each kernel access carries lvx.kernel_access = [class, offset, width],
+// for the bundler: the `x` loads are one class, the guarded `y` stores
+// another -- a guard has the store's address -- and an instance's offset is
+// its iteration in the window times the stride, 4 bytes.
+// TAGS-LABEL: lvx_func.func @guarded_store
+// TAGS: lvx_scf.for {{.*}} iter_args(
+// TAGS: lvx.lwz %{{.*}} {lvx.kernel_access = array<i64: 0, 16, 4>
+// TAGS: lvx.guarded wnez %arg2 {lvx.kernel_access = array<i64: 1, 4, 4>
+// TAGS: lvx.lwz %{{.*}} {lvx.kernel_access = array<i64: 0, 20, 4>
+
 // At II = 1, as the same loop with a plain store: kunroll 8, each kernel
 // store still guarded and reading the kernel's own values -- an iter_arg or
 // an instance issued in the kernel, never the original body's.
 // CHECK-LABEL: lvx_func.func @guarded_store
 // CHECK: lvx_scf.for {{.*}} iter_args(
 // CHECK-NEXT: ^bb0(
-// CHECK: lvx.guarded wnez %arg2 {lvx.kernel_cycle = 0 : i64}
+// CHECK: lvx.guarded wnez %arg2 {lvx.kernel_access = array<i64: 1, 0, 4>, lvx.kernel_cycle = 0 : i64}
 // CHECK-NEXT: lvx.sw %arg{{[0-9]+}}, %arg{{[0-9]+}}, 0
-// CHECK-COUNT-7: lvx.guarded wnez %arg2 {lvx.kernel_cycle
+// CHECK-COUNT-7: lvx.guarded wnez %arg2 {lvx.kernel_access = array<i64: 1, {{[0-9]+}}, 4>, lvx.kernel_cycle
 // CHECK: lvx_scf.yield
 // CHECK-NEXT: } {lvx.kernel_period = 8 : i64}
 // CHECK: lvx.guarded wnez %arg2 : !lvx.reg<r2> {

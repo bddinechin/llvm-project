@@ -507,7 +507,20 @@ private:
         it->second = accessAddressOf(instructionOf(nodes[i].op), once);
       return it->second;
     };
+    // A pipelined kernel's accesses carry what -lvx-pipeline proved before
+    // allocation (kKernelAccessAttr): after it their addresses are mostly
+    // block arguments, carried from the previous trip, which this one-block
+    // walk cannot relate. One class, disjoint bytes: apart in this trip.
+    auto kernelApart = [&](unsigned j, unsigned i) {
+      auto a = nodes[j].op->getAttrOfType<DenseI64ArrayAttr>(kKernelAccessAttr);
+      auto b = nodes[i].op->getAttrOfType<DenseI64ArrayAttr>(kKernelAccessAttr);
+      if (!a || !b || a.size() != 3 || b.size() != 3 || a[0] != b[0])
+        return false;
+      return a[1] + a[2] <= b[1] || b[1] + b[2] <= a[1];
+    };
     auto apart = [&](unsigned j, unsigned i) {
+      if (kernelApart(j, i))
+        return true;
       const std::optional<AffineAddress> &a = addressOf(j), &b = addressOf(i);
       return a && b && comparable(*a, *b) &&
              !collisionDistance(*a, *b, 0).has_value();

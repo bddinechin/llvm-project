@@ -90,3 +90,41 @@ lvx_func.func @frame_slots(%v: !lvx.reg<r1>, %sp: !lvx.reg<r12>) -> !lvx.reg<r2>
   %s = lvx.addd %a, %b : (!lvx.reg<r2>, !lvx.reg<r3>) -> !lvx.reg<r2>
   lvx_func.return %s : !lvx.reg<r2>
 }
+
+// A pipelined kernel's accesses carry lvx.kernel_access = [class, offset,
+// width] from -lvx-pipeline (ModuloScheduling.h). After allocation their
+// bases are mostly block arguments carried from the previous trip, as %p and
+// %q are here: unrelated to this walk. One class with disjoint bytes is
+// apart, so the load issues beside the store -- under either analysis
+// setting, the tags being the pipeliner's proof, not this walk's.
+// CHECK-LABEL: lvx_func.func @kernel_apart
+// CHECK: lvx.sw {{.*}}cycle = 0 : i64
+// CHECK: lvx.lwz {{.*}}cycle = 0 : i64
+// OFF-LABEL: lvx_func.func @kernel_apart
+// OFF: lvx.sw {{.*}}cycle = 0 : i64
+// OFF: lvx.lwz {{.*}}cycle = 0 : i64
+lvx_func.func @kernel_apart(%p: !lvx.reg<r0>, %q: !lvx.reg<r1>, %v: !lvx.reg<r2>) -> !lvx.reg<r3> {
+  lvx.sw %v, %p, 0 : i64 {lvx.kernel_access = array<i64: 1, 0, 4>} : (!lvx.reg<r2>, !lvx.reg<r0>)
+  %w = lvx.lwz %q, 0 : i64 {lvx.kernel_access = array<i64: 1, 16, 4>} : (!lvx.reg<r1>) -> !lvx.reg<r3>
+  lvx_func.return %w : !lvx.reg<r3>
+}
+
+// The same class, overlapping bytes: the order stays.
+// CHECK-LABEL: lvx_func.func @kernel_overlap
+// CHECK: lvx.sw {{.*}}cycle = 0 : i64
+// CHECK: lvx.lwz {{.*}}cycle = 1 : i64
+lvx_func.func @kernel_overlap(%p: !lvx.reg<r0>, %q: !lvx.reg<r1>, %v: !lvx.reg<r2>) -> !lvx.reg<r3> {
+  lvx.sw %v, %p, 0 : i64 {lvx.kernel_access = array<i64: 1, 16, 4>} : (!lvx.reg<r2>, !lvx.reg<r0>)
+  %w = lvx.lwz %q, 0 : i64 {lvx.kernel_access = array<i64: 1, 16, 4>} : (!lvx.reg<r1>) -> !lvx.reg<r3>
+  lvx_func.return %w : !lvx.reg<r3>
+}
+
+// Different classes say nothing: different symbols or strides may meet.
+// CHECK-LABEL: lvx_func.func @kernel_other_class
+// CHECK: lvx.sw {{.*}}cycle = 0 : i64
+// CHECK: lvx.lwz {{.*}}cycle = 1 : i64
+lvx_func.func @kernel_other_class(%p: !lvx.reg<r0>, %q: !lvx.reg<r1>, %v: !lvx.reg<r2>) -> !lvx.reg<r3> {
+  lvx.sw %v, %p, 0 : i64 {lvx.kernel_access = array<i64: 0, 0, 4>} : (!lvx.reg<r2>, !lvx.reg<r0>)
+  %w = lvx.lwz %q, 0 : i64 {lvx.kernel_access = array<i64: 1, 16, 4>} : (!lvx.reg<r1>) -> !lvx.reg<r3>
+  lvx_func.return %w : !lvx.reg<r3>
+}

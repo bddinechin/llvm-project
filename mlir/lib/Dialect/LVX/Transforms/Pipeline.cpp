@@ -77,6 +77,7 @@
 //
 //===----------------------------------------------------------------------===//
 
+#include "mlir/Dialect/LVX/Analysis/AddressAnalysis.h"
 #include "mlir/Dialect/LVX/Analysis/MemoryObjects.h"
 #include "mlir/Dialect/LVX/IR/LVX.h"
 #include "mlir/Dialect/LVX/IR/LVXLatency.h"
@@ -871,6 +872,32 @@ FailureOr<lvx_scf::ForOp> PipelineBuilder::buildKernel(OpBuilder &b,
     return v;
   };
 
+  // Each body access's address over the loop's iterations, and its class:
+  // the forms that compare (`comparable`) share one, so two instances of a
+  // class are apart in a trip when their bytes do not meet (kKernelAccessAttr).
+  AddressContext overLoop = AddressContext::forLoop(loop);
+  SmallVector<std::optional<AffineAddress>> accessOf(ops.size());
+  SmallVector<int64_t> classOf(ops.size(), -1);
+  SmallVector<unsigned> classRep;
+  for (auto [k, op] : llvm::enumerate(ops)) {
+    // A guard has recursive effects, not the interface: ask about effects,
+    // and let accessAddressOf say whether there is one plain access.
+    if (isMemoryEffectFree(op))
+      continue;
+    accessOf[k] = accessAddressOf(op, overLoop);
+    if (!accessOf[k] || accessOf[k]->width <= 0)
+      continue;
+    for (auto [c, rep] : llvm::enumerate(classRep))
+      if (comparable(*accessOf[rep], *accessOf[k])) {
+        classOf[k] = c;
+        break;
+      }
+    if (classOf[k] < 0) {
+      classOf[k] = classRep.size();
+      classRep.push_back(k);
+    }
+  }
+
   for (const Slot &s : window) {
     if (s.op == loopback())
       continue;
@@ -908,6 +935,13 @@ FailureOr<lvx_scf::ForOp> PipelineBuilder::buildKernel(OpBuilder &b,
     Operation *clone = unmasked.contains(op) ? cloneUnmasked(b, op, map)
                                              : b.clone(*op, map);
     clone->setAttr(kKernelCycleAttr, b.getI64IntegerAttr(s.date - kernelFirst));
+    if (classOf[s.op] >= 0) {
+      const AffineAddress &a = *accessOf[s.op];
+      clone->setAttr(kKernelAccessAttr,
+                     b.getDenseI64ArrayAttr({classOf[s.op],
+                                             a.offset + a.stride * s.iter,
+                                             a.width}));
+    }
     if (keepDates)
       clone->setAttr(kKernelDateAttr, b.getI64IntegerAttr(s.date - kernelFirst));
     for (auto [orig, res] : llvm::zip(op->getResults(), clone->getResults()))

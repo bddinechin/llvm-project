@@ -87,6 +87,15 @@ constexpr llvm::StringLiteral kUnrollRemainderAttr = "lvx.unroll_remainder";
 /// passes by less than one trip. `-lvx-pipeline` drops it in the kernel,
 /// which holds no instance of the last trip, as it drops a `taild` mask.
 constexpr llvm::StringLiteral kTailGuardAttr = "lvx.tail_guard";
+/// On a memory access in a software-pipelined kernel: `[class, offset,
+/// width]`, what `-lvx-pipeline` knew of its address before allocation, for
+/// the bundler, which sees one trip after it. Two accesses of one class
+/// differ only by their offsets within a trip -- the same loop-invariant
+/// symbols and stride, at the instance's iteration -- so if their bytes
+/// `[offset, offset + width)` do not meet, they are apart. Different classes
+/// say nothing. After allocation the addresses are mostly carried block
+/// arguments, which the bundler's one-block analysis cannot relate.
+constexpr llvm::StringLiteral kKernelAccessAttr = "lvx.kernel_access";
 /// The farthest memory arc carried as an arc; GCC's LVX_LMS_MAX_DELTA.
 constexpr int64_t kMaxMemoryDistance = 8;
 
