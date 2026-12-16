@@ -43,6 +43,7 @@
 #include "llvm/ADT/SmallSet.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
+#include <limits>
 
 namespace mlir {
 namespace lvx {
@@ -933,20 +934,41 @@ static void markCallCrossings(lvx_func::FuncOp func,
 /// reader reads it in, both ends included. That is the bundler's rule turned
 /// round -- a write must land a stage after every read of the value it
 /// replaces (WAR) and after the previous write (WAW) -- so two items whose
-/// cells are disjoint can share a register without the bundler having to
-/// move either off the cycle the modulo schedule gave it. Program order cannot
+/// cells are disjoint, and whose program order agrees with their cycles
+/// (below), can share a register without the bundler having to move either
+/// off the cycle the modulo schedule gave it. Program order alone cannot
 /// say this: the kernel's instances overlap iterations, and a write the
 /// bundler wants early is numbered after the read it would then precede.
 ///
 /// This is GCC's occupancy (`lvx_cms_colour`, cms-foundations.md §7ter.9),
 /// with the stages of LVXLatency.h in place of its one-cycle-after-issue: the
 /// bundler judges in stages, so the allocator does too.
+///
+/// The cells alone are not enough, because the bundler keeps program order:
+/// a value defined after another's last reader writes after that read, even
+/// where the cells leave a gap before the other's write. A short value fitted
+/// into a long one's latency shadow -- `addd_i` issued at 10, written at 12
+/// and read at 12, inside an `ffmaw` issued at 8 and written and read at 13 --
+/// has disjoint cells, and no program order runs it in that gap: after the
+/// read, the bundler delays it past 13; before, the read would see it. So a
+/// later item must also write after an earlier one's last read, in kernel
+/// cycles rather than modulo the period (`precedes`). That cost SAXPY's
+/// u = 2 guarded kernel two cycles a trip.
 struct KernelOccupancy {
   Block *body = nullptr;
   llvm::BitVector cells;
+  /// The first write and the last read, in kernel cycles, over the members.
+  int64_t firstWrite = std::numeric_limits<int64_t>::max();
+  int64_t lastRead = std::numeric_limits<int64_t>::min();
 
   bool meets(const KernelOccupancy &o) const {
     return body == o.body && cells.anyCommon(o.cells);
+  }
+  /// Whether `later`, defined after this in program order, cannot share its
+  /// register in the cycles both were scheduled: it would write before this
+  /// one's last read.
+  bool blocks(const KernelOccupancy &later) const {
+    return body == later.body && later.firstWrite <= lastRead;
   }
 };
 
@@ -993,6 +1015,8 @@ static std::optional<KernelOccupancy> kernelOccupancyOf(const AllocItem &item) {
       last = std::max<int64_t>(
           last, *c + readCycleOf(user, use.getOperandNumber()));
     }
+    occ.firstWrite = std::min(occ.firstWrite, write);
+    occ.lastRead = std::max(occ.lastRead, last);
     int64_t p = occ.cells.size();
     if (last - write + 1 >= p)
       occ.cells.set();
@@ -1492,7 +1516,7 @@ LogicalResult allocateRegisters(lvx_func::FuncOp func, unsigned maxRegisters,
           modulo[u] = unavailable[u];
           for (unsigned h : kernelHolders[u])
             if (!modulo[u] && items[h].assigned &&
-                occupancy[h]->meets(*occ)) {
+                (occupancy[h]->meets(*occ) || occupancy[h]->blocks(*occ))) {
               modulo[u] = true;
               break;
             }
