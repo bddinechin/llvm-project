@@ -982,9 +982,9 @@ if !exists<Instruction>("TRUNCDWQ_WQNWRR") then
 // 2026-08-04). If a copysign test ever regresses, check that mask first --
 // and test with a magnitude that has bit 62 SET, because 1.0 and 0.5 give the
 // right answer even with the broken mask.
-def : Pat<(fcopysign f64:$mag, f64:$sgn), (FSIGNCD_FDMMWR f64:$mag, f64:$sgn)>;
-def : Pat<(fcopysign f32:$mag, f32:$sgn), (FSIGNCW_FWMMWR f32:$mag, f32:$sgn)>;
-def : Pat<(fcopysign f16:$mag, f16:$sgn), (FSIGNCH_FHMMWR f16:$mag, f16:$sgn)>;
+def : Pat<(fcopysign f64:$mag, f64:$sgn), (FSIGNCD_FDSGNWR f64:$mag, f64:$sgn)>;
+def : Pat<(fcopysign f32:$mag, f32:$sgn), (FSIGNCW_FWSGNWR f32:$mag, f32:$sgn)>;
+def : Pat<(fcopysign f16:$mag, f16:$sgn), (FSIGNCH_FHSGNWR f16:$mag, f16:$sgn)>;
 
 // A mismatched fcopysign -- the two operands need NOT share a type, and
 // DAGCombiner actively MAKES them differ by folding "fcopysign x, (fpextend
