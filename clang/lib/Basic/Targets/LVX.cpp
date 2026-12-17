@@ -38,7 +38,9 @@ static_assert(std::size(BuiltinInfos) == NumBuiltins);
 
 // $r0-$r63 are the general registers; the assembler and lvx-gcc both spell
 // them without the '$' in an asm register name, so "r0" is what a
-// register asm("r0") or a clobber list says.
+// register asm("r0") or a clobber list says. $cs follows them: it is the one
+// system register an asm statement has a reason to clobber, since every FP
+// instruction merges its exception flags into it (fsflags, a guarded fdivd).
 const char *const LVXTargetInfo::GCCRegNames[] = {
     "r0",  "r1",  "r2",  "r3",  "r4",  "r5",  "r6",  "r7",  "r8",  "r9",
     "r10", "r11", "r12", "r13", "r14", "r15", "r16", "r17", "r18", "r19",
@@ -46,7 +48,7 @@ const char *const LVXTargetInfo::GCCRegNames[] = {
     "r30", "r31", "r32", "r33", "r34", "r35", "r36", "r37", "r38", "r39",
     "r40", "r41", "r42", "r43", "r44", "r45", "r46", "r47", "r48", "r49",
     "r50", "r51", "r52", "r53", "r54", "r55", "r56", "r57", "r58", "r59",
-    "r60", "r61", "r62", "r63",
+    "r60", "r61", "r62", "r63", "cs",
 };
 
 // The ABI roles, spelled as lvx-gcc's ADDITIONAL_REGISTER_NAMES spells them,
@@ -55,6 +57,9 @@ const TargetInfo::GCCRegAlias LVXTargetInfo::GCCRegAliases[] = {
     {{"sp"}, "r12"},
     {{"tp"}, "r13"},
     {{"fp"}, "r14"},
+    // lvx-gcc strips its REGISTER_PREFIX "$" from a clobber, so "$cs" is how
+    // an asm written for it says $cs; clang strips only '%' and '#'.
+    {{"$cs"}, "cs"},
 };
 
 ArrayRef<const char *> LVXTargetInfo::getGCCRegNames() const {
