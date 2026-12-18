@@ -144,14 +144,9 @@ void LVXFrameLowering::emitPrologue(MachineFunction &MF,
     // rT operand is GPR-typed, so it can't be stored directly (confirmed
     // by the real assembler rejecting "sd off[$rZ] = $ra" outright).
     // GETRA (Phase 5.2) moves it into scratch GPR R16 first, matching
-    // the real ISA's GET/SET register-transfer convention.  Like SET below,
-    // GET's write is conditional (on get_check_access), so the machine
-    // description makes $rZ a tied read-modify-write destination and R16
-    // must appear as the tied use too -- undefined, since nothing is live
-    // in it yet.
+    // the real ISA's GET/SET register-transfer convention.
     {
       BuildMI(MBB, MBBI, DL, TII->get(LVX::GET_GSR), LVX::R16)
-          .addReg(LVX::R16, RegState::Undef)
           .addReg(LVX::RA);
       BuildMI(MBB, MBBI, DL,
               TII->get(frameAccessOpcode(LVX::SD_SSBO, RAOffset)))
@@ -193,7 +188,7 @@ void LVXFrameLowering::emitEpilogue(MachineFunction &MF,
     int64_t RAOffset = MarkerOffset + 8;
 
     // Restore $ra. LD's destination is GPR-typed (same reason as the
-    // GETRA save above), so load into scratch R16 first, then SETRA it
+    // GET save above), so load into scratch R16 first, then SET it
     // back into the actual $ra control register.
     {
       BuildMI(MBB, MBBI, DL,
@@ -201,11 +196,8 @@ void LVXFrameLowering::emitEpilogue(MachineFunction &MF,
           .addImm(RAOffset)
           .addReg(LVX::R12)
           .addImm(0); // variant = 0 (cached, non-speculative)
-      // "set $ra = $r16". The machine description makes $ra a tied
-      // read-modify-write destination here -- the write is conditional on
-      // privilege -- so $ra appears as both the def and the tied use.
-      BuildMI(MBB, MBBI, DL, TII->get(LVX::SET_SETRA), LVX::RA)
-          .addReg(LVX::RA)
+      // "set $ra = $r16".
+      BuildMI(MBB, MBBI, DL, TII->get(LVX::SET_SET), LVX::RA)
           .addReg(LVX::R16);
     }
 

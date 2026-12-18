@@ -305,10 +305,6 @@ def RA : LVXCtrlReg<0, "$ra">;
 // $pc — program counter. Read-only (GET only, no SET).
 def PC : LVXCtrlReg<1, "$pc">;
 
-// $ps — processor status register. Holds the system call number (SN field)
-// among other status bits.
-def PS : LVXCtrlReg<2, "$ps">;
-
 // $cs — compute status: IEEE 754 rounding mode + FP exception flags.
 def CS : LVXCtrlReg<3, "$cs">;
 
@@ -323,7 +319,7 @@ def LC : LVXCtrlReg<6, "$lc">;
 
 // CR — full set, non-allocatable. Operand type for GET.
 def CR : RegisterClass<"LVX", [i64], 64,
-    (add RA, PC, PS, CS, LS, LE, LC)> {
+    (add RA, PC, CS, LS, LE, LC)> {
   let isAllocatable = 0;
 }
 
@@ -335,7 +331,7 @@ def CR_RO : RegisterClass<"LVX", [i64], 64, (add PC)> {
 // CR_RW — writeable subset. Operand type for the generic SET/GET pseudo
 // (BCU_GSR_Inst).
 def CR_RW : RegisterClass<"LVX", [i64], 64,
-    (add RA, PS, CS, LS, LE, LC)> {
+    (add RA, CS, LS, LE, LC)> {
   let isAllocatable = 0;
 }
 
@@ -344,32 +340,9 @@ def CR_LOOP : RegisterClass<"LVX", [i64], 64, (add LS, LE, LC)> {
   let isAllocatable = 0;
 }
 
-//===----------------------------------------------------------------------===//
-// Precise per-format SET register classes.
-//
-// The opcode table shows BCU_SET, BCU_SETRA, BCU_SETA, and BCU_SETHW all
-// share the exact same fixed bit pattern (opc5=10000); they differ only in
-// which control register encodings are valid in the 9-bit system-register
-// selector field. These singleton/restricted classes let TableGen reject
-// invalid combinations (e.g. "SETRA $cs") at the operand-type level rather
-// than relying on a runtime check.
-//===----------------------------------------------------------------------===//
-
-// CR_SET — operand class for the base BCU_SET format: every writeable
-// control register EXCEPT $ra and $ps (those have their own dedicated
-// formats, BCU_SETRA and BCU_SETPS).
-def CR_SET : RegisterClass<"LVX", [i64], 64, (add CS, LS, LE, LC)> {
-  let isAllocatable = 0;
-}
-
-// CR_RA — singleton class containing only $ra. Operand class for
-// BCU_SETRA, which can set $ra and nothing else.
-def CR_RA : RegisterClass<"LVX", [i64], 64, (add RA)> {
-  let isAllocatable = 0;
-}
-
-// CR_PS — singleton class containing only $ps. Operand class for
-// BCU_SETPS, which can set $ps and nothing else.
-def CR_PS : RegisterClass<"LVX", [i64], 64, (add PS)> {
+// CR_SET — what "set" can write: every writeable control register. Since
+// lvx-mds e4fd665/2a6ebbe there is one BCU_SET format for all of them; the
+// separate SETRA/SETPS formats went with the PL-ring state, and $ps with it.
+def CR_SET : RegisterClass<"LVX", [i64], 64, (add RA, CS, LS, LE, LC)> {
   let isAllocatable = 0;
 }
