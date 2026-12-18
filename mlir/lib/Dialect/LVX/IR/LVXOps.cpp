@@ -18,6 +18,13 @@
 using namespace mlir;
 using namespace mlir::lvx;
 
+Speculation::Speculatability mlir::lvx::fpFlagsSpeculatability(Operation *op) {
+  for (Operation *p = op->getParentOp(); p; p = p->getParentOp())
+    if (p->hasAttr(kIgnoreFPFlagsAttr))
+      return Speculation::Speculatable;
+  return Speculation::NotSpeculatable;
+}
+
 //===----------------------------------------------------------------------===//
 // LiOp
 //===----------------------------------------------------------------------===//

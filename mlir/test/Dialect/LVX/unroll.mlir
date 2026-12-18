@@ -108,6 +108,14 @@
 // GUARD-NOT: lvx.unroll_remainder
 // GUARD: lvx_func.return
 //
+// Without lvx.ignore_fp_flags (LVX.h) the dead copy's `ffmaw` may not run:
+// over the zeros of its `.s` loads, inf * 0 would raise invalid for an
+// iteration that does not exist. So the same loop takes the remainder loop.
+// GUARD-LABEL: lvx_func.func @saxpy_n_flags
+// GUARD-NOT: lvx.guarded
+// GUARD: lvx.unroll_remainder
+// GUARD: lvx_func.return
+//
 // The run-time pipeline takes the guard for the loop tail's: the kernel,
 // which holds no instance of the last trip, stores plain and neither
 // computes nor carries the condition; the drains keep it.
@@ -227,7 +235,24 @@ lvx_func.func @safelen(%x: !lvx.reg<r0>) {
   lvx_func.return
 }
 
-lvx_func.func @saxpy_n(%x: !lvx.reg<r0>, %y: !lvx.reg<r1>, %a: !lvx.reg<r2>, %n: !lvx.reg<r3>) {
+lvx_func.func @saxpy_n(%x: !lvx.reg<r0>, %y: !lvx.reg<r1>, %a: !lvx.reg<r2>, %n: !lvx.reg<r3>) attributes {lvx.ignore_fp_flags} {
+  %lo = lvx.li 0 : i64 : !lvx.reg
+  %hi = lvx.mv %n : (!lvx.reg<r3>) -> !lvx.reg
+  %st = lvx.li 1 : i64 : !lvx.reg
+  lvx_scf.for %lo : !lvx.reg to %hi : !lvx.reg step %st : !lvx.reg {
+  ^bb0(%i: !lvx.reg):
+    %px = lvx.addx4d %i, %x : (!lvx.reg, !lvx.reg<r0>) -> !lvx.reg
+    %vx = lvx.lwz %px, 0 : i64 {lvx.object = array<i64: 0, 0>} : (!lvx.reg) -> !lvx.reg
+    %py = lvx.addx4d %i, %y : (!lvx.reg, !lvx.reg<r1>) -> !lvx.reg
+    %vy = lvx.lwz %py, 0 : i64 {lvx.object = array<i64: 1, 1>} : (!lvx.reg) -> !lvx.reg
+    %r = lvx.ffmaw %a, %vx, %vy : (!lvx.reg<r2>, !lvx.reg, !lvx.reg) -> !lvx.reg
+    lvx.sw %r, %py, 0 : i64 {lvx.object = array<i64: 1, 1>} : (!lvx.reg, !lvx.reg)
+    lvx_scf.yield
+  }
+  lvx_func.return
+}
+
+lvx_func.func @saxpy_n_flags(%x: !lvx.reg<r0>, %y: !lvx.reg<r1>, %a: !lvx.reg<r2>, %n: !lvx.reg<r3>) {
   %lo = lvx.li 0 : i64 : !lvx.reg
   %hi = lvx.mv %n : (!lvx.reg<r3>) -> !lvx.reg
   %st = lvx.li 1 : i64 : !lvx.reg

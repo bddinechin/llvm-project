@@ -430,7 +430,9 @@ def LVXUnrollPass : Pass<"lvx-unroll", "::mlir::lvx_func::FuncOp"> {
     of the last iteration and issues the stores plain. A loop with
     `iter_args`, or a side effect with a result, takes `loop` instead: a guard
     holds no result, so a dead copy would update the carried value. The dead
-    copy's other ops still execute, so its FP can raise flags.
+    copy's other ops still execute, so a body with an FP op that may raise
+    IEEE flags takes `loop` too, unless the module carries
+    `lvx.ignore_fp_flags` (`-convert-to-lvx{ignore-fp-flags=true}`, LVX.h).
     `lvx.safelen` s becomes floor(s / factor), the IVDEP sentinel
     kept and a result below 2 dropped (memory aliasing
     note, section 5.1).

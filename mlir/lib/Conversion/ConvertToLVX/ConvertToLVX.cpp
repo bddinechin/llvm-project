@@ -3982,6 +3982,8 @@ struct ConvertToLVXPass
   using impl::ConvertToLVXPassBase<ConvertToLVXPass>::ConvertToLVXPassBase;
   void runOnOperation() override {
     MLIRContext *ctx = &getContext();
+    if (ignoreFPFlags)
+      getOperation()->setAttr(lvx::kIgnoreFPFlagsAttr, UnitAttr::get(ctx));
     LVXTypeConverter typeConverter(ctx);
     RewritePatternSet patterns(ctx);
     populateConvertToLVXPatterns(typeConverter, patterns);

@@ -237,15 +237,21 @@ static bool acceptsVariant(Operation *op) {
 /// A guard holds an instruction with no result, so what a dead copy may do
 /// is limited to what a false guard or a dismissible load leaves unseen: pure
 /// ops, loads with a speculative form, and stores. A carried value is out --
-/// the dead copy would update it.
+/// the dead copy would update it. So is a pure op that is not speculatable:
+/// an FP op raising IEEE flags, unless `lvx.ignore_fp_flags` says the flags
+/// do not matter (LVX.h) -- the dead copy computes on the zeros its `.s`
+/// loads return, and inf * 0 raises invalid.
 static std::optional<StringRef> unguardable(lvx_scf::ForOp loop) {
   if (!loop.getInitArgs().empty())
     return StringRef("a loop-carried value");
   for (Operation &op : loop.getBody()->without_terminator()) {
     if (op.getNumRegions())
       return StringRef("an operation with a region");
-    if (isMemoryEffectFree(&op))
+    if (isMemoryEffectFree(&op)) {
+      if (!isSpeculatable(&op))
+        return StringRef("an operation that may raise FP flags");
       continue;
+    }
     if (isLoad(&op)) {
       if (!acceptsVariant(&op))
         return StringRef("a load with no speculative form");

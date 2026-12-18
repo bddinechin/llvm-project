@@ -1837,6 +1837,11 @@ def ConvertToLVXPass : Pass<"convert-to-lvx", "ModuleOp"> {
            /*default=*/"false",
            "Tag every memref argument's accesses as isolated, as though each "
            "carried `lvx.assert_noalias` (MemoryObjects.h)">,
+    Option<"ignoreFPFlags", "ignore-fp-flags", "bool",
+           /*default=*/"false",
+           "Let FP arithmetic be speculated although it may raise IEEE flags "
+           "(GCC's -fno-trapping-math): puts `lvx.ignore_fp_flags` on the "
+           "module">,
   ];
   let dependentDialects = [
     "lvx::LVXDialect", "lvx_cf::LVXCFDialect", "lvx_scf::LVXSCFDialect",
