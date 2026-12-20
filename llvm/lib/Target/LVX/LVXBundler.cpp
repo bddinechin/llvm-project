@@ -110,10 +110,17 @@ static cl::opt<bool> AllowAntiDeps(
 //
 // So the real ceilings are LVX_MAXBUNDLEWORDS worth of syllables, and the
 // immediate extensions:
-static constexpr unsigned BundleSizeLimit = 72;   // 18 syllables
+// The byte cap: one word per issued instruction plus the extension syllables
+// they carry, which LVXInstrInfo.h brings in from the generated
+// LVXImmediateExtensions.inc.  It was a literal 72 here, for 18 syllables --
+// correct when IMMX's availability was 8 and wrong the moment it became 6.
+static constexpr unsigned BundleSizeLimit = 4 * LVX_MAX_BUNDLE_WORDS;
 
-// A bundle holds at most eight immediate extension syllables: the IMMX
-// resource's availability in lvx-family's Resource.yml.
+// A bundle's immediate extension syllables: the IMMX resource's availability in
+// lvx-family's Resource.yml, reaching here as a generated constant rather than
+// as a copy of the number.  It was a literal 8 with nothing tying it to the
+// description, so reducing IMMX to 6 there would have left this silently
+// permitting bundles the assembler rejects.
 //
 // This is a real constraint rather than a formality, and it is NOT shadowed by
 // the slot groups -- which is the part worth knowing, because it very nearly
@@ -134,7 +141,7 @@ static constexpr unsigned BundleSizeLimit = 72;   // 18 syllables
 // is policy, and the buffer filled during parsing where the resource check
 // runs at bundle close -- so a buffer too small to hold a legal bundle
 // pre-empted the diagnostic that would have explained it.
-static constexpr unsigned MaxImmxPerBundle = 8;
+static constexpr unsigned MaxImmxPerBundle = LVX_MAX_BUNDLE_IMMX;
 
 namespace llvm {
 // INITIALIZE_PASS below defines llvm::initializeLVXBundlerPass, so it has to be
