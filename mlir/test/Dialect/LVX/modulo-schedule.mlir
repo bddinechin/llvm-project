@@ -243,6 +243,6 @@ lvx_func.func @sum(%base: !lvx.reg<r0>) -> !lvx.reg<r0> {
     %s = lvx.addd %a, %v : (!lvx.reg, !lvx.reg) -> !lvx.reg
     lvx_scf.yield %s : !lvx.reg
   }
-  %out = lvx.mv %r : (!lvx.reg) -> !lvx.reg<r0>
+  %out = lvx.move %r : (!lvx.reg) -> !lvx.reg<r0>
   lvx_func.return %out : !lvx.reg<r0>
 }

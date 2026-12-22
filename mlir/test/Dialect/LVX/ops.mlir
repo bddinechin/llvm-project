@@ -4,8 +4,8 @@
 lvx_func.func @scalar_ops(%a: !lvx.reg, %b: !lvx.reg) -> !lvx.reg {
   // CHECK: lvx.li 41 : i64 : !lvx.reg
   %c = lvx.li 41 : i64 : !lvx.reg
-  // CHECK: lvx.mv %{{.*}} : (!lvx.reg) -> !lvx.reg
-  %m = lvx.mv %c : (!lvx.reg) -> !lvx.reg
+  // CHECK: lvx.move %{{.*}} : (!lvx.reg) -> !lvx.reg
+  %m = lvx.move %c : (!lvx.reg) -> !lvx.reg
   // CHECK: lvx.sp : !lvx.reg<r12>
   %sp = lvx.sp : !lvx.reg<r12>
   // CHECK: lvx.addd %{{.*}}, %{{.*}} : (!lvx.reg, !lvx.reg) -> !lvx.reg
@@ -71,6 +71,6 @@ lvx_func.func @casts(%a: !lvx.reg) -> !lvx.reg {
 // CHECK-LABEL: func @registers
 lvx_func.func @registers(%a: !lvx.reg<r0>) -> !lvx.reg<r0> {
   // CHECK: !lvx.reg<r5>
-  %pinned = lvx.mv %a : (!lvx.reg<r0>) -> !lvx.reg<r5>
+  %pinned = lvx.move %a : (!lvx.reg<r0>) -> !lvx.reg<r5>
   lvx_func.return %a : !lvx.reg<r0>
 }

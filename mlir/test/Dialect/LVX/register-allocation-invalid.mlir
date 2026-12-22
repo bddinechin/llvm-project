@@ -6,7 +6,7 @@
 // loop-carried channel isn't implemented yet, so that specific case must
 // still be a hard error rather than silently producing wrong code.
 lvx_func.func @loop_spill_not_implemented(%a: !lvx.reg<r0>) -> !lvx.reg<r0> {
-  %ov = lvx.mv %a : (!lvx.reg<r0>) -> !lvx.reg
+  %ov = lvx.move %a : (!lvx.reg<r0>) -> !lvx.reg
   %lb = lvx.li 0 : i64 : !lvx.reg
   %ub = lvx.li 10 : i64 : !lvx.reg
   %step = lvx.li 1 : i64 : !lvx.reg
@@ -17,7 +17,7 @@ lvx_func.func @loop_spill_not_implemented(%a: !lvx.reg<r0>) -> !lvx.reg<r0> {
     %use = lvx.addd %acc, %ov : (!lvx.reg, !lvx.reg) -> !lvx.reg
     lvx_scf.yield %use : !lvx.reg
   }
-  %p = lvx.mv %r : (!lvx.reg) -> !lvx.reg<r0>
+  %p = lvx.move %r : (!lvx.reg) -> !lvx.reg<r0>
   lvx_func.return %p : !lvx.reg<r0>
 }
 
@@ -29,10 +29,10 @@ lvx_func.func @loop_spill_not_implemented(%a: !lvx.reg<r0>) -> !lvx.reg<r0> {
 lvx_func.func private @callee(!lvx.reg<r0>, !lvx.reg<r1>, !lvx.reg<r2>, !lvx.reg<r3>) -> !lvx.reg<r0>
 lvx_func.func @too_many_simultaneous_reloads(
     %a: !lvx.reg<r0>, %b: !lvx.reg<r1>, %c: !lvx.reg<r2>, %d: !lvx.reg<r3>) -> !lvx.reg<r0> {
-  %0 = lvx.mv %a : (!lvx.reg<r0>) -> !lvx.reg
-  %1 = lvx.mv %b : (!lvx.reg<r1>) -> !lvx.reg
-  %2 = lvx.mv %c : (!lvx.reg<r2>) -> !lvx.reg
-  %3 = lvx.mv %d : (!lvx.reg<r3>) -> !lvx.reg
+  %0 = lvx.move %a : (!lvx.reg<r0>) -> !lvx.reg
+  %1 = lvx.move %b : (!lvx.reg<r1>) -> !lvx.reg
+  %2 = lvx.move %c : (!lvx.reg<r2>) -> !lvx.reg
+  %3 = lvx.move %d : (!lvx.reg<r3>) -> !lvx.reg
   // expected-error@+1 {{instruction needs more than 3 simultaneously-reloaded spilled operands}}
   %r = lvx_func.call @callee(%0, %1, %2, %3) : (!lvx.reg, !lvx.reg, !lvx.reg, !lvx.reg) -> !lvx.reg<r0>
   lvx_func.return %r : !lvx.reg<r0>

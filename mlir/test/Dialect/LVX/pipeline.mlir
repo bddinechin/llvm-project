@@ -38,7 +38,7 @@ lvx_func.func @acc(%base: !lvx.reg<r0>) -> !lvx.reg<r0> {
     %s = lvx.addd %a, %v {lvx.stage = 1 : i64} : (!lvx.reg, !lvx.reg) -> !lvx.reg
     lvx_scf.yield %s : !lvx.reg
   }
-  %out = lvx.mv %r : (!lvx.reg) -> !lvx.reg<r0>
+  %out = lvx.move %r : (!lvx.reg) -> !lvx.reg<r0>
   lvx_func.return %out : !lvx.reg<r0>
 }
 
@@ -76,7 +76,7 @@ lvx_func.func @three(%base: !lvx.reg<r0>) -> !lvx.reg<r0> {
     %s = lvx.addd %a, %w {lvx.stage = 2 : i64} : (!lvx.reg, !lvx.reg) -> !lvx.reg
     lvx_scf.yield %s : !lvx.reg
   }
-  %out = lvx.mv %r : (!lvx.reg) -> !lvx.reg<r0>
+  %out = lvx.move %r : (!lvx.reg) -> !lvx.reg<r0>
   lvx_func.return %out : !lvx.reg<r0>
 }
 
@@ -325,7 +325,7 @@ lvx_func.func @dyn_deep(%base: !lvx.reg<r0>, %n: !lvx.reg<r1>) {
 // CHECK:        %[[K:.*]]:2 = lvx_scf.for
 // CHECK:        %[[F:.*]] = lvx.addd %[[K]]#0, %[[K]]#1
 // CHECK-NEXT:   lvx_scf.break [%[[L]]] %[[F]]
-// CHECK:      lvx.mv %[[R]]
+// CHECK:      lvx.move %[[R]]
 lvx_func.func @dyn_acc(%base: !lvx.reg<r0>, %n: !lvx.reg<r1>) -> !lvx.reg<r0> {
   %lo = lvx.li 0 : i64 : !lvx.reg
   %st = lvx.li 1 : i64 : !lvx.reg
@@ -337,6 +337,6 @@ lvx_func.func @dyn_acc(%base: !lvx.reg<r0>, %n: !lvx.reg<r1>) -> !lvx.reg<r0> {
     %s = lvx.addd %a, %v {lvx.stage = 1 : i64} : (!lvx.reg, !lvx.reg) -> !lvx.reg
     lvx_scf.yield %s : !lvx.reg
   }
-  %out = lvx.mv %r : (!lvx.reg) -> !lvx.reg<r0>
+  %out = lvx.move %r : (!lvx.reg) -> !lvx.reg<r0>
   lvx_func.return %out : !lvx.reg<r0>
 }

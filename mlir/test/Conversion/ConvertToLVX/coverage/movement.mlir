@@ -123,7 +123,7 @@ func.func @deinterleave_i64x4(%a: memref<4xi64>, %d: memref<4xi64>, %e: memref<4
 // ROW: vector.extract | i64x2
 // CHECK-LABEL: @extract_i64x2
 // CHECK: %[[L:.*]] = lvx.lane %{{.*}}[1] : (!lvx.pair) -> !lvx.reg
-// CHECK: lvx.mv %[[L]] : (!lvx.reg) -> !lvx.reg<r0>
+// CHECK: lvx.move %[[L]] : (!lvx.reg) -> !lvx.reg<r0>
 func.func @extract_i64x2(%a: memref<4xi64>) -> i64 {
   %i = arith.constant 0 : index
   %x = vector.load %a[%i] : memref<4xi64>, vector<2xi64>
@@ -167,7 +167,7 @@ func.func @extract_i8x16(%a: memref<32xi8>) -> i8 {
 // ROW: vector.insert | i64x2
 // CHECK-LABEL: @insert_i64x2
 // CHECK: lvx.lane %{{.*}}[1]
-// CHECK: lvx.mv
+// CHECK: lvx.move
 // CHECK: lvx.concat
 func.func @insert_i64x2(%a: memref<4xi64>, %c: memref<4xi64>, %s: i64) {
   %i = arith.constant 0 : index
@@ -200,7 +200,7 @@ func.func @insert_f32x4(%a: memref<8xf32>, %c: memref<8xf32>, %s: f32) {
 // A quad keeps its untouched pair in one `copyq`, not two `copyd`.
 // ROW: vector.insert | f32x8
 // CHECK-LABEL: @insert_f32x8
-// CHECK: lvx.mv %{{.*}} : (!lvx.pair) -> !lvx.pair
+// CHECK: lvx.move %{{.*}} : (!lvx.pair) -> !lvx.pair
 // CHECK: lvx.insfd
 // CHECK: lvx.concat
 func.func @insert_f32x8(%a: memref<8xf32>, %c: memref<8xf32>, %s: f32) {
@@ -265,8 +265,8 @@ func.func @shuffle_zip_f32x4(%a: memref<8xf32>, %b: memref<8xf32>, %c: memref<8x
 // A register-aligned mask: two copies and a placement.
 // ROW: vector.shuffle(halves) | f32x4
 // CHECK-LABEL: @shuffle_swap_f32x4
-// CHECK: lvx.mv
-// CHECK: lvx.mv
+// CHECK: lvx.move
+// CHECK: lvx.move
 // CHECK: lvx.concat
 func.func @shuffle_swap_f32x4(%a: memref<8xf32>, %b: memref<8xf32>, %c: memref<8xf32>) {
   %i = arith.constant 0 : index

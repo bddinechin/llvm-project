@@ -82,7 +82,7 @@ lvx_func.func @sum4(%x: !lvx.reg<r0>) -> !lvx.reg<r0> {
     %s = lvx.addd %acc, %s2 : (!lvx.reg, !lvx.reg) -> !lvx.reg
     lvx_scf.yield %s : !lvx.reg
   }
-  %o = lvx.mv %r : (!lvx.reg) -> !lvx.reg<r0>
+  %o = lvx.move %r : (!lvx.reg) -> !lvx.reg<r0>
   lvx_func.return %o : !lvx.reg<r0>
 }
 

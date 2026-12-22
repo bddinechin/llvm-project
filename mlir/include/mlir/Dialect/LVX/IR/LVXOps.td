@@ -55,7 +55,7 @@ def LVX_LiOp : LVX_Op<"li", [Pure]> {
     }]>];
 }
 
-def LVX_MvOp : LVX_Op<"mv", [Pure]> {
+def LVX_MoveOp : LVX_Op<"move", [Pure]> {
   let summary = "register-to-register move, at any width";
   let description = [{
     The copy the register allocator inserts (loop-carried and tied-operand
@@ -275,7 +275,7 @@ def LVX_GuardedOp : LVX_Op<"guarded",
 def LVX_SpOp : LVX_Op<"sp", [Pure]> {
   let summary = "materialize the current stack-pointer value (pseudo)";
   let description = [{
-    Synthetic pseudo-instruction (not a real opcode, like `lvx.li`/`lvx.mv`
+    Synthetic pseudo-instruction (not a real opcode, like `lvx.li`/`lvx.move`
     above) that materializes the function's current stack-pointer value as
     an SSA value, typed `!lvx.reg<r12>` (R12 is `Convention.table`'s
     `stack` register). Inserted by the register allocator's spill rewrite

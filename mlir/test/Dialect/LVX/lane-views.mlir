@@ -42,20 +42,20 @@ lvx_func.func @both(%a: !lvx.reg<r0>, %b: !lvx.reg<r1>) -> !lvx.reg<r0> {
 lvx_func.func @quotient_only(%a: !lvx.reg<r0>, %b: !lvx.reg<r1>) -> !lvx.reg<r0> {
   %qr = lvx.divmodd %a, %b : (!lvx.reg<r0>, !lvx.reg<r1>) -> !lvx.pair
   %q = lvx.lane %qr[0] : (!lvx.pair) -> !lvx.reg
-  %out = lvx.mv %q : (!lvx.reg) -> !lvx.reg<r0>
+  %out = lvx.move %q : (!lvx.reg) -> !lvx.reg<r0>
   lvx_func.return %out : !lvx.reg<r0>
 }
 
 // CHECK-LABEL: lvx_func.func @remainder_only
 // CHECK-NEXT: %0 = lvx.divmodd %arg0, %arg1 : (!lvx.reg<r0>, !lvx.reg<r1>) -> !lvx.pair<r0r1>
 // CHECK-NEXT: %1 = lvx.lane %0[1] : (!lvx.pair<r0r1>) -> !lvx.reg<r1>
-// CHECK-NEXT: %2 = lvx.mv %1 : (!lvx.reg<r1>) -> !lvx.reg<r0>
+// CHECK-NEXT: %2 = lvx.move %1 : (!lvx.reg<r1>) -> !lvx.reg<r0>
 // CHECK-NEXT: lvx_func.return %2 : !lvx.reg<r0>
 // CHECK-NEXT: }
 lvx_func.func @remainder_only(%a: !lvx.reg<r0>, %b: !lvx.reg<r1>) -> !lvx.reg<r0> {
   %qr = lvx.divmodd %a, %b : (!lvx.reg<r0>, !lvx.reg<r1>) -> !lvx.pair
   %r = lvx.lane %qr[1] : (!lvx.pair) -> !lvx.reg
-  %out = lvx.mv %r : (!lvx.reg) -> !lvx.reg<r0>
+  %out = lvx.move %r : (!lvx.reg) -> !lvx.reg<r0>
   lvx_func.return %out : !lvx.reg<r0>
 }
 
@@ -63,12 +63,12 @@ lvx_func.func @remainder_only(%a: !lvx.reg<r0>, %b: !lvx.reg<r1>) -> !lvx.reg<r0
 // the view is typed from it -- here lane 1 of the argument pair r0r1 is r1.
 // CHECK-LABEL: lvx_func.func @of_pinned
 // CHECK-NEXT: %0 = lvx.lane %arg0[1] : (!lvx.pair<r0r1>) -> !lvx.reg<r1>
-// CHECK-NEXT: %1 = lvx.mv %0 : (!lvx.reg<r1>) -> !lvx.reg<r0>
+// CHECK-NEXT: %1 = lvx.move %0 : (!lvx.reg<r1>) -> !lvx.reg<r0>
 // CHECK-NEXT: lvx_func.return %1 : !lvx.reg<r0>
 // CHECK-NEXT: }
 lvx_func.func @of_pinned(%p: !lvx.pair<r0r1>) -> !lvx.reg<r0> {
   %hi = lvx.lane %p[1] : (!lvx.pair<r0r1>) -> !lvx.reg
-  %out = lvx.mv %hi : (!lvx.reg) -> !lvx.reg<r0>
+  %out = lvx.move %hi : (!lvx.reg) -> !lvx.reg<r0>
   lvx_func.return %out : !lvx.reg<r0>
 }
 
@@ -79,7 +79,7 @@ lvx_func.func @of_pinned(%p: !lvx.pair<r0r1>) -> !lvx.reg<r0> {
 // CHECK-NEXT: %0 = lvx.lo %arg0, 0 : i64 : (!lvx.reg<r0>) -> !lvx.quad<r0r1r2r3>
 // CHECK-NEXT: %1 = lvx.lane %0[2] : (!lvx.quad<r0r1r2r3>) -> !lvx.pair<r2r3>
 // CHECK-NEXT: %2 = lvx.lane %1[1] : (!lvx.pair<r2r3>) -> !lvx.reg<r3>
-// CHECK-NEXT: %3 = lvx.mv %2 : (!lvx.reg<r3>) -> !lvx.reg<r0>
+// CHECK-NEXT: %3 = lvx.move %2 : (!lvx.reg<r3>) -> !lvx.reg<r0>
 // CHECK-NEXT: lvx_func.return %3 : !lvx.reg<r0>
 // CHECK-NEXT: }
 // CHECK-NEXT: }
@@ -87,6 +87,6 @@ lvx_func.func @nested(%base: !lvx.reg<r0>) -> !lvx.reg<r0> {
   %q = lvx.lo %base, 0 : i64 : (!lvx.reg<r0>) -> !lvx.quad
   %hi = lvx.lane %q[2] : (!lvx.quad) -> !lvx.pair
   %t = lvx.lane %hi[1] : (!lvx.pair) -> !lvx.reg
-  %out = lvx.mv %t : (!lvx.reg) -> !lvx.reg<r0>
+  %out = lvx.move %t : (!lvx.reg) -> !lvx.reg<r0>
   lvx_func.return %out : !lvx.reg<r0>
 }

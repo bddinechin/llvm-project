@@ -410,7 +410,7 @@ static void mergeValue(AllocItem &item, Value value,
 // from the unmodified IR in `runOnOperation` below) -- a fixup added
 // inside `buildAllocItems` itself would be too late to give the new copy
 // its own, correctly-computed interval. For every `lvx_scf.for` init
-// operand with a use outside that one operand, insert an `lvx.mv` copy
+// operand with a use outside that one operand, insert an `lvx.move` copy
 // immediately before the loop and redirect every *other* use to the
 // copy: the loop's own channel still coalesces around the original value
 // exactly as before (unaffected -- its only use inside the loop's own
@@ -451,7 +451,7 @@ static void insertLoopCarriedPreservingCopies(lvx_func::FuncOp func) {
       if (!hasDominatedUse)
         continue;
       OpBuilder builder(forOp);
-      auto copy = builder.create<MvOp>(forOp.getLoc(), v.getType(), v);
+      auto copy = builder.create<MoveOp>(forOp.getLoc(), v.getType(), v);
       v.replaceUsesWithIf(copy, [&](OpOperand &use) {
         return use.getOwner() != forOp && use.getOwner() != copy &&
                dom.properlyDominates(forOp.getOperation(), use.getOwner());
@@ -475,7 +475,7 @@ static void insertBreakCopies(lvx_func::FuncOp func) {
   func.walk([&](lvx_scf::BreakOp brk) {
     OpBuilder builder(brk);
     for (OpOperand &arg : brk.getArgsMutable())
-      arg.set(builder.create<MvOp>(brk.getLoc(), arg.get().getType(),
+      arg.set(builder.create<MoveOp>(brk.getLoc(), arg.get().getType(),
                                    arg.get()));
   });
 }
@@ -543,7 +543,7 @@ static void legalizeTies(lvx_func::FuncOp func) {
       if (!hasOtherUse && !captured)
         continue;
       OpBuilder builder(op);
-      auto copy = builder.create<MvOp>(op->getLoc(), c.getType(), c);
+      auto copy = builder.create<MoveOp>(op->getLoc(), c.getType(), c);
       if (!recursInto(op->getResult(tie.result), c)) {
         // `c` is not this op's own recurrence: give the op a private copy
         // and leave `c` untouched, so every other reader keeps working
@@ -643,7 +643,7 @@ static LogicalResult checkTiedGroups(lvx_func::FuncOp func,
 ///
 /// A part is placed at its offset in the result, so one value cannot be two
 /// parts. The conversion does not emit that shape -- it copies each part for
-/// exactly this reason -- but `-cse` creates it: two identical `lvx.mv`
+/// exactly this reason -- but `-cse` creates it: two identical `lvx.move`
 /// copies, distinct on purpose so each could be placed, are a textbook common
 /// subexpression. `concat %20, %20` then asks for one register at two offsets,
 /// and since items are *unified* rather than tested for interference the
@@ -661,7 +661,7 @@ static void splitRepeatedConcatParts(lvx_func::FuncOp func) {
       if (seen.insert(part).second)
         continue;
       OpBuilder builder(concat);
-      auto copy = builder.create<MvOp>(concat.getLoc(), part.getType(), part);
+      auto copy = builder.create<MoveOp>(concat.getLoc(), part.getType(), part);
       concat.setOperand(i, copy);
     }
   }
@@ -1454,7 +1454,7 @@ LogicalResult allocateRegisters(lvx_func::FuncOp func, unsigned maxRegisters,
     //
     // Until 2026-10-14 this was Fig. 1's own strict rule (`end < start`) for
     // ordinary items, with `end <= start` carved out for *fixed* ones so that
-    // `%x` dying into `lvx.mv %x : (...) -> !lvx.reg<r0>` would not contend.
+    // `%x` dying into `lvx.move %x : (...) -> !lvx.reg<r0>` would not contend.
     // That had the exception the wrong way round: it modelled every
     // definition as an early clobber and made the ordinary case special,
     // costing a register at every op that consumes a dying value. The
@@ -1639,7 +1639,7 @@ LogicalResult allocateRegisters(lvx_func::FuncOp func, unsigned maxRegisters,
         v.setType(typeFor(func.getContext(), item.locOf(m)));
       }
     }
-    // Drop every `lvx.mv` that allocation turned into a copy of a register
+    // Drop every `lvx.move` that allocation turned into a copy of a register
     // into itself -- `copyd $r0 = $r0`, or `catdq $r0r1 = $r0, $r1`.
     //
     // They are not a mistake upstream: the ABI copy-in/copy-out, the
@@ -1782,14 +1782,14 @@ namespace mlir {
 namespace lvx {
 
 void eraseIdentityCopies(lvx_func::FuncOp func) {
-  SmallVector<MvOp> identityCopies;
-  func.walk([&](MvOp mv) {
+  SmallVector<MoveOp> identityCopies;
+  func.walk([&](MoveOp mv) {
     std::optional<PhysLoc> dst = pinnedLoc(mv.getResult().getType());
     std::optional<PhysLoc> src = pinnedLoc(mv.getSource().getType());
     if (dst && src && *dst == *src)
       identityCopies.push_back(mv);
   });
-  for (MvOp mv : identityCopies) {
+  for (MoveOp mv : identityCopies) {
     mv.getResult().replaceAllUsesWith(mv.getSource());
     mv.erase();
   }

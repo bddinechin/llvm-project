@@ -87,7 +87,7 @@ static LogicalResult rejectVectors(Operation *op,
 /// `ReturnToLVX` and both halves of `CallToLVX` pinned by operand *index*,
 /// one single register each regardless of width. So any function returning a
 /// vector, and any call passing or receiving one, produced
-/// `lvx.mv (!lvx.pair) -> !lvx.reg<rN>` and failed the move's own verifier
+/// `lvx.move (!lvx.pair) -> !lvx.reg<rN>` and failed the move's own verifier
 /// ("source and result must be the same width"). Only a function's own entry
 /// block was right. One helper, so they cannot drift again.
 static FailureOr<SmallVector<Type>>
@@ -114,7 +114,7 @@ static void pinValueIntoSlots(ConversionPatternRewriter &rewriter, Location loc,
                               Value v, ArrayRef<Type> slots,
                               SmallVectorImpl<Value> &into) {
   if (slots.size() == 1) {
-    into.push_back(rewriter.create<lvx::MvOp>(loc, slots.front(), v));
+    into.push_back(rewriter.create<lvx::MoveOp>(loc, slots.front(), v));
     return;
   }
   // Every lane first, then every move. A lane view is coalesced into its
@@ -127,7 +127,7 @@ static void pinValueIntoSlots(ConversionPatternRewriter &rewriter, Location loc,
   for (unsigned k = 0, e = slots.size(); k != e; ++k)
     parts.push_back(rewriter.create<lvx::LaneOp>(loc, regTy, v, k));
   for (auto [slot, part] : llvm::zip_equal(slots, parts))
-    into.push_back(rewriter.create<lvx::MvOp>(loc, slot, part));
+    into.push_back(rewriter.create<lvx::MoveOp>(loc, slot, part));
 }
 
 /// The inverse: copy `slots` out of their pinned registers and rebuild one
@@ -140,7 +140,7 @@ static Value unpinValueFromSlots(ConversionPatternRewriter &rewriter,
   Type regTy = RegisterType::get(ctx, std::nullopt);
   SmallVector<Value> parts;
   for (Value slot : slots)
-    parts.push_back(rewriter.create<lvx::MvOp>(loc, regTy, slot));
+    parts.push_back(rewriter.create<lvx::MoveOp>(loc, regTy, slot));
   if (parts.size() == 1)
     return parts.front();
   Type tupleTy = parts.size() == 2
@@ -698,7 +698,7 @@ struct NoopCastToLVX : public OpConversionPattern<SourceOp> {
     if (failed(rejectVectors(op, rewriter)))
       return failure();
     Type regTy = this->getTypeConverter()->convertType(op.getType());
-    rewriter.replaceOpWithNewOp<lvx::MvOp>(op, regTy, adaptor.getIn());
+    rewriter.replaceOpWithNewOp<lvx::MoveOp>(op, regTy, adaptor.getIn());
     return success();
   }
 };
@@ -745,7 +745,7 @@ struct ExtIToLVX : public OpConversionPattern<SourceOp> {
             loc, regTy, rewriter.getI64IntegerAttr(0));
         result = rewriter.create<lvx::SbfdOp>(loc, regTy, in, zero);
       } else {
-        result = rewriter.create<lvx::MvOp>(loc, regTy, in);
+        result = rewriter.create<lvx::MoveOp>(loc, regTy, in);
       }
     } else if (inWidth <= 8) {
       result = IsSigned ? rewriter.create<lvx::SxbdOp>(loc, regTy, in).getResult()
@@ -758,7 +758,7 @@ struct ExtIToLVX : public OpConversionPattern<SourceOp> {
                         : rewriter.create<lvx::ZxwdOp>(loc, regTy, in).getResult();
     } else {
       // Already 64 bits: extension is a no-op.
-      result = rewriter.create<lvx::MvOp>(loc, regTy, in);
+      result = rewriter.create<lvx::MoveOp>(loc, regTy, in);
     }
     rewriter.replaceOp(op, result);
     return success();
@@ -832,7 +832,7 @@ struct IndexCastToLVX : public OpConversionPattern<SourceOp> {
     Value in = adaptor.getIn();
     Value result;
     if (inWidth >= outWidth) {
-      result = rewriter.create<lvx::MvOp>(loc, regTy, in);
+      result = rewriter.create<lvx::MoveOp>(loc, regTy, in);
     } else if (inWidth <= 8) {
       result = IsSigned ? rewriter.create<lvx::SxbdOp>(loc, regTy, in).getResult()
                         : rewriter.create<lvx::ZxbdOp>(loc, regTy, in).getResult();
@@ -3140,7 +3140,7 @@ static Value copyOfUnits(ConversionPatternRewriter &rewriter, Location loc,
   Value part = width == tupleWidth
                    ? tuple
                    : laneOf(rewriter, loc, tuple, unit, width);
-  return rewriter.create<lvx::MvOp>(loc, part.getType(), part);
+  return rewriter.create<lvx::MoveOp>(loc, part.getType(), part);
 }
 
 /// `vector.extract` at a static position: the element's unit, and a bit-field
@@ -3376,7 +3376,7 @@ struct VectorInsertStridedSliceToLVX
         // same precaution `vector.insert` takes for `insfd`'s
         // destination-read operand, and the allocator coalesces it away
         // whenever the source was not placed.
-        parts.push_back(rewriter.create<lvx::MvOp>(
+        parts.push_back(rewriter.create<lvx::MoveOp>(
             loc, adaptor.getValueToStore().getType(),
             adaptor.getValueToStore()));
         unit += width;
@@ -3817,11 +3817,11 @@ struct FuncFuncToLVX : public OpConversionPattern<func::FuncOp> {
         return failure();
 
       // Prepend a fresh ABI entry block with pinned argument registers,
-      // each immediately copied into a virtual register via `lvx.mv`, then
+      // each immediately copied into a virtual register via `lvx.move`, then
       // move the (now uniformly-converted) original region right after it
       // and branch into its entry block. Because that entry block's
       // arguments were just converted to plain `!lvx.reg` above, they
-      // match the `lvx.mv` results' type exactly, so no further remapping
+      // match the `lvx.move` results' type exactly, so no further remapping
       // is needed.
       SmallVector<Location> argLocs(pinnedArgTypes.size(), op.getLoc());
       Block *abiEntry =
@@ -3841,7 +3841,7 @@ struct FuncFuncToLVX : public OpConversionPattern<func::FuncOp> {
       for (unsigned width : argSlots) {
         SmallVector<Value> parts;
         for (unsigned k = 0; k != width; ++k)
-          parts.push_back(rewriter.create<lvx::MvOp>(
+          parts.push_back(rewriter.create<lvx::MoveOp>(
               op.getLoc(), regTy, abiEntry->getArgument(slot + k)));
         if (width == 1) {
           mvArgs.push_back(parts.front());
@@ -3891,7 +3891,7 @@ struct CallToLVX : public OpConversionPattern<func::CallOp> {
     // Both sides by the same slot rule as the callee's own signature, so what
     // the caller writes is what the callee reads. Pinning by operand index
     // was the bug: a `vector<4xi32>` operand is two slots, and moving it into
-    // one failed `lvx.mv`'s width check.
+    // one failed `lvx.move`'s width check.
     SmallVector<unsigned> argWidths;
     FailureOr<SmallVector<Type>> argSlotTypes = abiSlotTypes(
         ctx, adaptor.getOperands().getTypes(), lvx::kAbiArgRegs, &argWidths);

@@ -48,13 +48,13 @@ func.func @float_ops(%a: f64, %b: f64) -> f64 {
 // All intermediate results below are threaded into the final return value:
 // results that are truly dead get eliminated before ConvertToLVX runs
 // (arith ops are Pure), which would otherwise make several of these CHECKs
-// spuriously match unrelated, later `lvx.mv`/etc. ops instead of failing.
+// spuriously match unrelated, later `lvx.move`/etc. ops instead of failing.
 func.func @casts(%a: i8, %b: i32, %c: f64) -> i64 {
   // CHECK: lvx.sxbd
   %0 = arith.extsi %a : i8 to i64
   // CHECK: lvx.zxwd
   %1 = arith.extui %b : i32 to i64
-  // CHECK: lvx.mv
+  // CHECK: lvx.move
   // Truncate %0 (sign-extended from i8), not %1 (zero-extended from i32):
   // trunci-of-an-extui-back-to-its-original-width is a standard arith fold
   // that would eliminate this op entirely before ConvertToLVX runs.

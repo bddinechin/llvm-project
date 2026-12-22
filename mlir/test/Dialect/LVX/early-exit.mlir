@@ -41,8 +41,8 @@
 // ASM:       [[CONT]]:
 // ASM:         ret
 lvx_func.func @exits(%n: !lvx.reg<r0>, %a: !lvx.reg<r1>) -> !lvx.reg<r0> {
-  %n0 = lvx.mv %n : (!lvx.reg<r0>) -> !lvx.reg
-  %a0 = lvx.mv %a : (!lvx.reg<r1>) -> !lvx.reg
+  %n0 = lvx.move %n : (!lvx.reg<r0>) -> !lvx.reg
+  %a0 = lvx.move %a : (!lvx.reg<r1>) -> !lvx.reg
   %r = lvx_scf.loop token(%L) -> (!lvx.reg) {
     %x = lvx.addd %a0, %a0 : (!lvx.reg, !lvx.reg) -> !lvx.reg
     lvx_scf.if deqz %n0 : !lvx.reg {
@@ -56,6 +56,6 @@ lvx_func.func @exits(%n: !lvx.reg<r0>, %a: !lvx.reg<r1>) -> !lvx.reg<r0> {
     %y = lvx.addd %x, %x : (!lvx.reg, !lvx.reg) -> !lvx.reg
     lvx_scf.break [%L] %y : !lvx.reg
   }
-  %p = lvx.mv %r : (!lvx.reg) -> !lvx.reg<r0>
+  %p = lvx.move %r : (!lvx.reg) -> !lvx.reg<r0>
   lvx_func.return %p : !lvx.reg<r0>
 }

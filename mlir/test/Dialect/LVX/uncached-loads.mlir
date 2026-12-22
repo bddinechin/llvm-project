@@ -6,8 +6,8 @@
 
 // CHECK-LABEL: lvx_func.func @nest
 lvx_func.func @nest(%arg0: !lvx.reg<r0>, %arg1: !lvx.reg<r1>) {
-  %a = lvx.mv %arg0 : (!lvx.reg<r0>) -> !lvx.reg
-  %b = lvx.mv %arg1 : (!lvx.reg<r1>) -> !lvx.reg
+  %a = lvx.move %arg0 : (!lvx.reg<r0>) -> !lvx.reg
+  %b = lvx.move %arg1 : (!lvx.reg<r1>) -> !lvx.reg
   %c0 = lvx.li 0 : index : !lvx.reg
   %c1 = lvx.li 1 : index : !lvx.reg
   %c8 = lvx.li 8 : index : !lvx.reg

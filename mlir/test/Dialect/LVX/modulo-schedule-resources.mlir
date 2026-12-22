@@ -75,6 +75,6 @@ lvx_func.func @wide(%base: !lvx.reg<r0>) -> !lvx.reg<r0> {
     lvx_scf.yield %s, %u : !lvx.reg, !lvx.reg
   }
   %o = lvx.addd %r#0, %r#1 : (!lvx.reg, !lvx.reg) -> !lvx.reg
-  %out = lvx.mv %o : (!lvx.reg) -> !lvx.reg<r0>
+  %out = lvx.move %o : (!lvx.reg) -> !lvx.reg<r0>
   lvx_func.return %out : !lvx.reg<r0>
 }

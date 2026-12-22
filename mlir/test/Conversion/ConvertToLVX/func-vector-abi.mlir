@@ -60,7 +60,7 @@ func.func @misaligned_quad(%s: f64, %b: vector<8xf32>, %o: memref<16xf32>) {
 // width-aware when the vector ABI landed; a function's *results* and both
 // halves of a *call* were not, and each pinned by operand index -- one single
 // register per value whatever its width. So a pair result produced
-// `lvx.mv (!lvx.pair) -> !lvx.reg<r0>` and failed the move's own verifier
+// `lvx.move (!lvx.pair) -> !lvx.reg<r0>` and failed the move's own verifier
 // ("source and result must be the same width"): no function could return a
 // vector, and no call could pass or receive one. All four now share one
 // helper, `abiSlotTypes`, so they cannot disagree again.

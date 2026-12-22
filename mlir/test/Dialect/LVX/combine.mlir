@@ -90,7 +90,7 @@ lvx_func.func @no_fold_multi_use(%i: !lvx.reg<r0>, %b1: !lvx.reg<r1>,
 lvx_func.func @fold_sxwd(%a: !lvx.reg<r0>, %b: !lvx.reg<r1>) -> !lvx.reg<r0> {
   %0 = lvx.addw %a, %b : (!lvx.reg<r0>, !lvx.reg<r1>) -> !lvx.reg
   %1 = lvx.sxwd %0 : (!lvx.reg) -> !lvx.reg
-  %2 = lvx.mv %1 : (!lvx.reg) -> !lvx.reg<r0>
+  %2 = lvx.move %1 : (!lvx.reg) -> !lvx.reg<r0>
   lvx_func.return %2 : !lvx.reg<r0>
 }
 
@@ -101,7 +101,7 @@ lvx_func.func @fold_sxwd(%a: !lvx.reg<r0>, %b: !lvx.reg<r1>) -> !lvx.reg<r0> {
 lvx_func.func @drop_zxwd(%a: !lvx.reg<r0>, %b: !lvx.reg<r1>) -> !lvx.reg<r0> {
   %0 = lvx.mulw %a, %b : (!lvx.reg<r0>, !lvx.reg<r1>) -> !lvx.reg
   %1 = lvx.zxwd %0 : (!lvx.reg) -> !lvx.reg
-  %2 = lvx.mv %1 : (!lvx.reg) -> !lvx.reg<r0>
+  %2 = lvx.move %1 : (!lvx.reg) -> !lvx.reg<r0>
   lvx_func.return %2 : !lvx.reg<r0>
 }
 
@@ -130,7 +130,7 @@ lvx_func.func @no_fold_sxwd_multi_use(%a: !lvx.reg<r0>, %b: !lvx.reg<r1>)
 lvx_func.func @fold_notw(%a: !lvx.reg<r0>) -> !lvx.reg<r0> {
   %0 = lvx.notw %a : (!lvx.reg<r0>) -> !lvx.reg
   %1 = lvx.sxwd %0 : (!lvx.reg) -> !lvx.reg
-  %2 = lvx.mv %1 : (!lvx.reg) -> !lvx.reg<r0>
+  %2 = lvx.move %1 : (!lvx.reg) -> !lvx.reg<r0>
   lvx_func.return %2 : !lvx.reg<r0>
 }
 
@@ -142,7 +142,7 @@ lvx_func.func @no_drop_zxwd_of_sx(%a: !lvx.reg<r0>, %b: !lvx.reg<r1>)
     -> !lvx.reg<r0> {
   %0 = lvx.addw sx %a, %b : (!lvx.reg<r0>, !lvx.reg<r1>) -> !lvx.reg
   %1 = lvx.zxwd %0 : (!lvx.reg) -> !lvx.reg
-  %2 = lvx.mv %1 : (!lvx.reg) -> !lvx.reg<r0>
+  %2 = lvx.move %1 : (!lvx.reg) -> !lvx.reg<r0>
   lvx_func.return %2 : !lvx.reg<r0>
 }
 
@@ -155,7 +155,7 @@ lvx_func.func @no_drop_zxwd_of_sx(%a: !lvx.reg<r0>, %b: !lvx.reg<r1>)
 lvx_func.func @fold_eor_to_not(%a: !lvx.reg<r0>) -> !lvx.reg<r0> {
   %c = lvx.li -1 : i64 : !lvx.reg
   %0 = lvx.eord %a, %c : (!lvx.reg<r0>, !lvx.reg) -> !lvx.reg
-  %1 = lvx.mv %0 : (!lvx.reg) -> !lvx.reg<r0>
+  %1 = lvx.move %0 : (!lvx.reg) -> !lvx.reg<r0>
   lvx_func.return %1 : !lvx.reg<r0>
 }
 
@@ -170,7 +170,7 @@ lvx_func.func @fold_eor_to_not_keeps_sx(%a: !lvx.reg<r0>) -> !lvx.reg<r0> {
   %c = lvx.li -1 : i32 : !lvx.reg
   %0 = lvx.eorw %a, %c : (!lvx.reg<r0>, !lvx.reg) -> !lvx.reg
   %1 = lvx.sxwd %0 : (!lvx.reg) -> !lvx.reg
-  %2 = lvx.mv %1 : (!lvx.reg) -> !lvx.reg<r0>
+  %2 = lvx.move %1 : (!lvx.reg) -> !lvx.reg<r0>
   lvx_func.return %2 : !lvx.reg<r0>
 }
 

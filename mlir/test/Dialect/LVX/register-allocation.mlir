@@ -18,11 +18,11 @@
 // CHECK-NEXT: lvx_func.return %1 : !lvx.reg<r0>
 // CHECK-NEXT: }
 lvx_func.func @straight(%a: !lvx.reg<r0>, %b: !lvx.reg<r1>) -> !lvx.reg<r0> {
-  %0 = lvx.mv %a : (!lvx.reg<r0>) -> !lvx.reg
-  %1 = lvx.mv %b : (!lvx.reg<r1>) -> !lvx.reg
+  %0 = lvx.move %a : (!lvx.reg<r0>) -> !lvx.reg
+  %1 = lvx.move %b : (!lvx.reg<r1>) -> !lvx.reg
   %2 = lvx.addd %0, %1 : (!lvx.reg, !lvx.reg) -> !lvx.reg
   %3 = lvx.muld %2, %0 : (!lvx.reg, !lvx.reg) -> !lvx.reg
-  %4 = lvx.mv %3 : (!lvx.reg) -> !lvx.reg<r0>
+  %4 = lvx.move %3 : (!lvx.reg) -> !lvx.reg<r0>
   lvx_func.return %4 : !lvx.reg<r0>
 }
 
@@ -37,14 +37,14 @@ lvx_func.func @straight(%a: !lvx.reg<r0>, %b: !lvx.reg<r1>) -> !lvx.reg<r0> {
 // CHECK-NEXT: lvx_func.return %0 : !lvx.reg<r0>
 // CHECK-NEXT: }
 lvx_func.func @branches(%a: !lvx.reg<r0>, %cond: !lvx.reg<r1>) -> !lvx.reg<r0> {
-  %ov = lvx.mv %a : (!lvx.reg<r0>) -> !lvx.reg
-  %c = lvx.mv %cond : (!lvx.reg<r1>) -> !lvx.reg
+  %ov = lvx.move %a : (!lvx.reg<r0>) -> !lvx.reg
+  %c = lvx.move %cond : (!lvx.reg<r1>) -> !lvx.reg
   lvx_cf.cond_br wnez %c : !lvx.reg, ^bb1, ^bb2
 ^bb1:
   lvx_cf.br ^bb2
 ^bb2:
   %r = lvx.addd %ov, %ov : (!lvx.reg, !lvx.reg) -> !lvx.reg
-  %p = lvx.mv %r : (!lvx.reg) -> !lvx.reg<r0>
+  %p = lvx.move %r : (!lvx.reg) -> !lvx.reg<r0>
   lvx_func.return %p : !lvx.reg<r0>
 }
 
@@ -67,10 +67,10 @@ lvx_func.func @branches(%a: !lvx.reg<r0>, %cond: !lvx.reg<r1>) -> !lvx.reg<r0> {
 // CHECK-NEXT: lvx_func.return %0 : !lvx.reg<r0>
 // CHECK-NEXT: }
 lvx_func.func @branch_args(%a: !lvx.reg<r0>) -> !lvx.reg<r0> {
-  %0 = lvx.mv %a : (!lvx.reg<r0>) -> !lvx.reg
+  %0 = lvx.move %a : (!lvx.reg<r0>) -> !lvx.reg
   lvx_cf.br ^bb1(%0 : !lvx.reg)
 ^bb1(%1: !lvx.reg):
-  %2 = lvx.mv %1 : (!lvx.reg) -> !lvx.reg<r0>
+  %2 = lvx.move %1 : (!lvx.reg) -> !lvx.reg<r0>
   lvx_func.return %2 : !lvx.reg<r0>
 }
 
@@ -88,12 +88,12 @@ lvx_func.func @branch_args(%a: !lvx.reg<r0>) -> !lvx.reg<r0> {
 // CHECK-NEXT: %6 = lvx.addd %arg2, %arg0 : (!lvx.reg<r4>, !lvx.reg<r0>) -> !lvx.reg<r4>
 // CHECK-NEXT: lvx_scf.yield %6 : !lvx.reg<r4>
 // CHECK-NEXT: }
-// CHECK-NEXT: %5 = lvx.mv %4 : (!lvx.reg<r4>) -> !lvx.reg<r0>
+// CHECK-NEXT: %5 = lvx.move %4 : (!lvx.reg<r4>) -> !lvx.reg<r0>
 // CHECK-NEXT: lvx_func.return %5 : !lvx.reg<r0>
 // CHECK-NEXT: }
 // CHECK-NEXT: lvx_func.func private @callee(!lvx.reg<r0>) -> !lvx.reg<r0>
 lvx_func.func @loop(%a: !lvx.reg<r0>) -> !lvx.reg<r0> {
-  %ov = lvx.mv %a : (!lvx.reg<r0>) -> !lvx.reg
+  %ov = lvx.move %a : (!lvx.reg<r0>) -> !lvx.reg
   %lb = lvx.li 0 : i64 : !lvx.reg
   %ub = lvx.li 10 : i64 : !lvx.reg
   %step = lvx.li 1 : i64 : !lvx.reg
@@ -103,7 +103,7 @@ lvx_func.func @loop(%a: !lvx.reg<r0>) -> !lvx.reg<r0> {
     %use = lvx.addd %acc, %ov : (!lvx.reg, !lvx.reg) -> !lvx.reg
     lvx_scf.yield %use : !lvx.reg
   }
-  %p = lvx.mv %r : (!lvx.reg) -> !lvx.reg<r0>
+  %p = lvx.move %r : (!lvx.reg) -> !lvx.reg<r0>
   lvx_func.return %p : !lvx.reg<r0>
 }
 
@@ -147,7 +147,7 @@ lvx_func.func @loop(%a: !lvx.reg<r0>) -> !lvx.reg<r0> {
 // CHECK-NEXT: lvx.sd %4, %2, 0 : i64 {lvx.frame} : (!lvx.reg<r61>, !lvx.reg<r12>)
 // CHECK-NEXT: %5 = lvx.reg_live_in : !lvx.reg<r14>
 // CHECK-NEXT: lvx.sd %5, %2, 8 : i64 {lvx.frame} : (!lvx.reg<r14>, !lvx.reg<r12>)
-// CHECK-NEXT: %6 = lvx.mv %arg0 : (!lvx.reg<r0>) -> !lvx.reg<r14>
+// CHECK-NEXT: %6 = lvx.move %arg0 : (!lvx.reg<r0>) -> !lvx.reg<r14>
 // CHECK-NEXT: %7 = lvx_func.call @callee(%arg0) : (!lvx.reg<r0>) -> !lvx.reg<r0>
 // CHECK-NEXT: %8 = lvx.addd %6, %7 : (!lvx.reg<r14>, !lvx.reg<r0>) -> !lvx.reg<r0>
 // CHECK-NEXT: %9 = lvx.ld %2, 8 : i64 {lvx.frame} : (!lvx.reg<r12>) -> !lvx.reg<r14>
@@ -160,10 +160,10 @@ lvx_func.func @loop(%a: !lvx.reg<r0>) -> !lvx.reg<r0> {
 // CHECK-NEXT: }
 lvx_func.func private @callee(!lvx.reg<r0>) -> !lvx.reg<r0>
 lvx_func.func @caller(%a: !lvx.reg<r0>) -> !lvx.reg<r0> {
-  %live = lvx.mv %a : (!lvx.reg<r0>) -> !lvx.reg
+  %live = lvx.move %a : (!lvx.reg<r0>) -> !lvx.reg
   %r = lvx_func.call @callee(%a) : (!lvx.reg<r0>) -> !lvx.reg<r0>
   %use = lvx.addd %live, %r : (!lvx.reg, !lvx.reg<r0>) -> !lvx.reg
-  %p = lvx.mv %use : (!lvx.reg) -> !lvx.reg<r0>
+  %p = lvx.move %use : (!lvx.reg) -> !lvx.reg<r0>
   lvx_func.return %p : !lvx.reg<r0>
 }
 
@@ -187,18 +187,18 @@ lvx_func.func @caller(%a: !lvx.reg<r0>) -> !lvx.reg<r0> {
 // So `%3`/`%4` share `r2` -- accumulator and result, as the hardware
 // requires -- while `%5` still reads `%2` in `r1`, the pre-ffma value.
 // CHECK-LABEL: lvx_func.func @ffma_preserve
-// CHECK-NEXT: %0 = lvx.mv %arg2 : (!lvx.reg<r2>) -> !lvx.reg<r3>
+// CHECK-NEXT: %0 = lvx.move %arg2 : (!lvx.reg<r2>) -> !lvx.reg<r3>
 // CHECK-NEXT: %1 = lvx.ffmad %arg0, %arg1, %0 : (!lvx.reg<r0>, !lvx.reg<r1>, !lvx.reg<r3>) -> !lvx.reg<r3>
 // CHECK-NEXT: %2 = lvx.addd %1, %arg2 : (!lvx.reg<r3>, !lvx.reg<r2>) -> !lvx.reg<r0>
 // CHECK-NEXT: lvx_func.return %2 : !lvx.reg<r0>
 // CHECK-NEXT: }
 lvx_func.func @ffma_preserve(%a: !lvx.reg<r0>, %b: !lvx.reg<r1>, %acc: !lvx.reg<r2>) -> !lvx.reg<r0> {
-  %0 = lvx.mv %a : (!lvx.reg<r0>) -> !lvx.reg
-  %1 = lvx.mv %b : (!lvx.reg<r1>) -> !lvx.reg
-  %2 = lvx.mv %acc : (!lvx.reg<r2>) -> !lvx.reg
+  %0 = lvx.move %a : (!lvx.reg<r0>) -> !lvx.reg
+  %1 = lvx.move %b : (!lvx.reg<r1>) -> !lvx.reg
+  %2 = lvx.move %acc : (!lvx.reg<r2>) -> !lvx.reg
   %3 = lvx.ffmad %0, %1, %2 : (!lvx.reg, !lvx.reg, !lvx.reg) -> !lvx.reg
   %4 = lvx.addd %3, %2 : (!lvx.reg, !lvx.reg) -> !lvx.reg
-  %p = lvx.mv %4 : (!lvx.reg) -> !lvx.reg<r0>
+  %p = lvx.move %4 : (!lvx.reg) -> !lvx.reg<r0>
   lvx_func.return %p : !lvx.reg<r0>
 }
 
@@ -210,16 +210,16 @@ lvx_func.func @ffma_preserve(%a: !lvx.reg<r0>, %b: !lvx.reg<r1>, %acc: !lvx.reg<
 // CHECK-LABEL: lvx_func.func @ffma_accumulator_read_earlier
 // CHECK-NEXT: %0 = lvx.faddd %arg0, %arg1 : (!lvx.reg<r0>, !lvx.reg<r1>) -> !lvx.reg<r2>
 // CHECK-NEXT: %1 = lvx.ffmad %0, %arg0, %arg1 : (!lvx.reg<r2>, !lvx.reg<r0>, !lvx.reg<r1>) -> !lvx.reg<r1>
-// CHECK-NEXT: %2 = lvx.mv %1 : (!lvx.reg<r1>) -> !lvx.reg<r0>
+// CHECK-NEXT: %2 = lvx.move %1 : (!lvx.reg<r1>) -> !lvx.reg<r0>
 // CHECK-NEXT: lvx_func.return %2 : !lvx.reg<r0>
 // CHECK-NEXT: }
 lvx_func.func @ffma_accumulator_read_earlier(%a: !lvx.reg<r0>, %b: !lvx.reg<r1>)
     -> !lvx.reg<r0> {
-  %0 = lvx.mv %a : (!lvx.reg<r0>) -> !lvx.reg
-  %1 = lvx.mv %b : (!lvx.reg<r1>) -> !lvx.reg
+  %0 = lvx.move %a : (!lvx.reg<r0>) -> !lvx.reg
+  %1 = lvx.move %b : (!lvx.reg<r1>) -> !lvx.reg
   %2 = lvx.faddd %0, %1 : (!lvx.reg, !lvx.reg) -> !lvx.reg
   %3 = lvx.ffmad %2, %0, %1 : (!lvx.reg, !lvx.reg, !lvx.reg) -> !lvx.reg
-  %p = lvx.mv %3 : (!lvx.reg) -> !lvx.reg<r0>
+  %p = lvx.move %3 : (!lvx.reg) -> !lvx.reg<r0>
   lvx_func.return %p : !lvx.reg<r0>
 }
 
@@ -231,16 +231,16 @@ lvx_func.func @ffma_accumulator_read_earlier(%a: !lvx.reg<r0>, %b: !lvx.reg<r1>)
 // the same reason. Before this, `cmoved` was declared but not emittable at all.
 // CHECK-LABEL: lvx_func.func @cmove_tied
 // CHECK-NEXT: %0 = lvx.cmoved dnez %arg0, %arg1, %arg2 : (!lvx.reg<r0>, !lvx.reg<r1>, !lvx.reg<r2>) -> !lvx.reg<r2>
-// CHECK-NEXT: %1 = lvx.mv %0 : (!lvx.reg<r2>) -> !lvx.reg<r0>
+// CHECK-NEXT: %1 = lvx.move %0 : (!lvx.reg<r2>) -> !lvx.reg<r0>
 // CHECK-NEXT: lvx_func.return %1 : !lvx.reg<r0>
 // CHECK-NEXT: }
 lvx_func.func @cmove_tied(%a: !lvx.reg<r0>, %b: !lvx.reg<r1>, %c: !lvx.reg<r2>)
     -> !lvx.reg<r0> {
-  %0 = lvx.mv %a : (!lvx.reg<r0>) -> !lvx.reg
-  %1 = lvx.mv %b : (!lvx.reg<r1>) -> !lvx.reg
-  %2 = lvx.mv %c : (!lvx.reg<r2>) -> !lvx.reg
+  %0 = lvx.move %a : (!lvx.reg<r0>) -> !lvx.reg
+  %1 = lvx.move %b : (!lvx.reg<r1>) -> !lvx.reg
+  %2 = lvx.move %c : (!lvx.reg<r2>) -> !lvx.reg
   %3 = lvx.cmoved dnez %0, %1, %2 : (!lvx.reg, !lvx.reg, !lvx.reg) -> !lvx.reg
-  %p = lvx.mv %3 : (!lvx.reg) -> !lvx.reg<r0>
+  %p = lvx.move %3 : (!lvx.reg) -> !lvx.reg<r0>
   lvx_func.return %p : !lvx.reg<r0>
 }
 
@@ -273,12 +273,12 @@ lvx_func.func @cmove_tied(%a: !lvx.reg<r0>, %b: !lvx.reg<r1>, %c: !lvx.reg<r2>)
 // CHECK-NEXT: %12 = lvx.reg_live_in : !lvx.reg<r23>
 // CHECK-NEXT: %13 = lvx.concat %9, %10, %11, %12 : (!lvx.reg<r20>, !lvx.reg<r21>, !lvx.reg<r22>, !lvx.reg<r23>) -> !lvx.quad<r20r21r22r23>
 // CHECK-NEXT: lvx.so %13, %2, 32 : i64 {lvx.frame} : (!lvx.quad<r20r21r22r23>, !lvx.reg<r12>)
-// CHECK-NEXT: %14 = lvx.mv %arg0 : (!lvx.reg<r0>) -> !lvx.reg<r14>
-// CHECK-NEXT: %15 = lvx.mv %arg1 : (!lvx.reg<r1>) -> !lvx.reg<r18>
-// CHECK-NEXT: %16 = lvx.mv %arg2 : (!lvx.reg<r2>) -> !lvx.reg<r19>
-// CHECK-NEXT: %17 = lvx.mv %arg3 : (!lvx.reg<r3>) -> !lvx.reg<r20>
-// CHECK-NEXT: %18 = lvx.mv %arg4 : (!lvx.reg<r4>) -> !lvx.reg<r21>
-// CHECK-NEXT: %19 = lvx.mv %arg5 : (!lvx.reg<r5>) -> !lvx.reg<r22>
+// CHECK-NEXT: %14 = lvx.move %arg0 : (!lvx.reg<r0>) -> !lvx.reg<r14>
+// CHECK-NEXT: %15 = lvx.move %arg1 : (!lvx.reg<r1>) -> !lvx.reg<r18>
+// CHECK-NEXT: %16 = lvx.move %arg2 : (!lvx.reg<r2>) -> !lvx.reg<r19>
+// CHECK-NEXT: %17 = lvx.move %arg3 : (!lvx.reg<r3>) -> !lvx.reg<r20>
+// CHECK-NEXT: %18 = lvx.move %arg4 : (!lvx.reg<r4>) -> !lvx.reg<r21>
+// CHECK-NEXT: %19 = lvx.move %arg5 : (!lvx.reg<r5>) -> !lvx.reg<r22>
 // CHECK-NEXT: %20 = lvx_func.call @callee(%arg0) : (!lvx.reg<r0>) -> !lvx.reg<r0>
 // CHECK-NEXT: %21 = lvx.addd %14, %20 : (!lvx.reg<r14>, !lvx.reg<r0>) -> !lvx.reg<r0>
 // CHECK-NEXT: %22 = lvx.addd %21, %15 : (!lvx.reg<r0>, !lvx.reg<r18>) -> !lvx.reg<r0>
@@ -312,12 +312,12 @@ lvx_func.func @cmove_tied(%a: !lvx.reg<r0>, %b: !lvx.reg<r1>, %c: !lvx.reg<r2>)
 lvx_func.func @packed(%a: !lvx.reg<r0>, %b: !lvx.reg<r1>, %c: !lvx.reg<r2>,
                       %d: !lvx.reg<r3>, %e: !lvx.reg<r4>, %f: !lvx.reg<r5>)
     -> !lvx.reg<r0> {
-  %la = lvx.mv %a : (!lvx.reg<r0>) -> !lvx.reg
-  %lb = lvx.mv %b : (!lvx.reg<r1>) -> !lvx.reg
-  %lc = lvx.mv %c : (!lvx.reg<r2>) -> !lvx.reg
-  %ld = lvx.mv %d : (!lvx.reg<r3>) -> !lvx.reg
-  %le = lvx.mv %e : (!lvx.reg<r4>) -> !lvx.reg
-  %lf = lvx.mv %f : (!lvx.reg<r5>) -> !lvx.reg
+  %la = lvx.move %a : (!lvx.reg<r0>) -> !lvx.reg
+  %lb = lvx.move %b : (!lvx.reg<r1>) -> !lvx.reg
+  %lc = lvx.move %c : (!lvx.reg<r2>) -> !lvx.reg
+  %ld = lvx.move %d : (!lvx.reg<r3>) -> !lvx.reg
+  %le = lvx.move %e : (!lvx.reg<r4>) -> !lvx.reg
+  %lf = lvx.move %f : (!lvx.reg<r5>) -> !lvx.reg
   %r = lvx_func.call @callee(%a) : (!lvx.reg<r0>) -> !lvx.reg<r0>
   %s1 = lvx.addd %la, %r : (!lvx.reg, !lvx.reg<r0>) -> !lvx.reg
   %s2 = lvx.addd %s1, %lb : (!lvx.reg, !lvx.reg) -> !lvx.reg
@@ -325,6 +325,6 @@ lvx_func.func @packed(%a: !lvx.reg<r0>, %b: !lvx.reg<r1>, %c: !lvx.reg<r2>,
   %s4 = lvx.addd %s3, %ld : (!lvx.reg, !lvx.reg) -> !lvx.reg
   %s5 = lvx.addd %s4, %le : (!lvx.reg, !lvx.reg) -> !lvx.reg
   %s6 = lvx.addd %s5, %lf : (!lvx.reg, !lvx.reg) -> !lvx.reg
-  %p = lvx.mv %s6 : (!lvx.reg) -> !lvx.reg<r0>
+  %p = lvx.move %s6 : (!lvx.reg) -> !lvx.reg<r0>
   lvx_func.return %p : !lvx.reg<r0>
 }

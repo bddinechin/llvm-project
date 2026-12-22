@@ -382,6 +382,6 @@ lvx_func.func @dangling_latency(%a: !lvx.reg<r0>, %b: !lvx.reg<r1>) -> !lvx.reg<
   %m = lvx.muld %x, %a : (!lvx.reg<r2>, !lvx.reg<r0>) -> !lvx.reg<r2>
   lvx_cf.br ^bb1(%m : !lvx.reg<r2>)
 ^bb3(%r: !lvx.reg<r2>):
-  %p = lvx.mv %r : (!lvx.reg<r2>) -> !lvx.reg<r0>
+  %p = lvx.move %r : (!lvx.reg<r2>) -> !lvx.reg<r0>
   lvx_func.return %p : !lvx.reg<r0>
 }

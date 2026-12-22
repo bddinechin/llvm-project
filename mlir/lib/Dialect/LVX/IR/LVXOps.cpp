@@ -36,10 +36,10 @@ LogicalResult LiOp::verify() {
 }
 
 //===----------------------------------------------------------------------===//
-// MvOp
+// MoveOp
 //===----------------------------------------------------------------------===//
 
-LogicalResult MvOp::verify() {
+LogicalResult MoveOp::verify() {
   if (widthOf(getSource().getType()) != widthOf(getResult().getType()))
     return emitOpError("source and result must be the same width: a copy "
                        "does not change register file");
@@ -89,7 +89,7 @@ LogicalResult ConcatOp::verify() {
   // though it cannot be realised in registers: a part is placed at its offset
   // in the result, so the same value would have to sit at two offsets at
   // once. It is not a verifier invariant because `-cse` legitimately creates
-  // it -- the conversion emits two identical `lvx.mv` copies, distinct on
+  // it -- the conversion emits two identical `lvx.move` copies, distinct on
   // purpose so each can be placed, and they are a textbook common
   // subexpression. Rejecting it here fails `-cse` itself, before anything can
   // repair it. The invariant is weaker and holds where it has to:

@@ -36,10 +36,10 @@ func.func @live_store(%value: !lvx.reg, %base: !lvx.reg) {
 // without it, one of the two restores below disappears here.
 lvx_func.func private @callee(!lvx.reg<r0>) -> !lvx.reg<r0>
 lvx_func.func @caller(%a: !lvx.reg<r0>) -> !lvx.reg<r0> {
-  %live = lvx.mv %a : (!lvx.reg<r0>) -> !lvx.reg
+  %live = lvx.move %a : (!lvx.reg<r0>) -> !lvx.reg
   %r = lvx_func.call @callee(%a) : (!lvx.reg<r0>) -> !lvx.reg<r0>
   %sum = lvx.addd %live, %r : (!lvx.reg, !lvx.reg<r0>) -> !lvx.reg
-  %out = lvx.mv %sum : (!lvx.reg) -> !lvx.reg<r0>
+  %out = lvx.move %sum : (!lvx.reg) -> !lvx.reg<r0>
   lvx_func.return %out : !lvx.reg<r0>
 }
 // The callee-saved restore and the $ra restore both survive.

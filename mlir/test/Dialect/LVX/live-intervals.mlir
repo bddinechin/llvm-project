@@ -12,11 +12,11 @@
 // CHECK-NEXT: %3 : [4, 5]
 // CHECK-NEXT: %4 : [5, 6] fixed=r0
 lvx_func.func @straight(%a: !lvx.reg<r0>, %b: !lvx.reg<r1>) -> !lvx.reg<r0> {
-  %0 = lvx.mv %a : (!lvx.reg<r0>) -> !lvx.reg
-  %1 = lvx.mv %b : (!lvx.reg<r1>) -> !lvx.reg
+  %0 = lvx.move %a : (!lvx.reg<r0>) -> !lvx.reg
+  %1 = lvx.move %b : (!lvx.reg<r1>) -> !lvx.reg
   %2 = lvx.addd %0, %1 : (!lvx.reg, !lvx.reg) -> !lvx.reg
   %3 = lvx.muld %2, %0 : (!lvx.reg, !lvx.reg) -> !lvx.reg
-  %4 = lvx.mv %3 : (!lvx.reg) -> !lvx.reg<r0>
+  %4 = lvx.move %3 : (!lvx.reg) -> !lvx.reg<r0>
   lvx_func.return %4 : !lvx.reg<r0>
 }
 
@@ -32,14 +32,14 @@ lvx_func.func @straight(%a: !lvx.reg<r0>, %b: !lvx.reg<r1>) -> !lvx.reg<r0> {
 // CHECK-NEXT: %2 : [7, 8]
 // CHECK-NEXT: %3 : [8, 9] fixed=r0
 lvx_func.func @branches(%a: !lvx.reg<r0>, %cond: !lvx.reg<r1>) -> !lvx.reg<r0> {
-  %ov = lvx.mv %a : (!lvx.reg<r0>) -> !lvx.reg
-  %c = lvx.mv %cond : (!lvx.reg<r1>) -> !lvx.reg
+  %ov = lvx.move %a : (!lvx.reg<r0>) -> !lvx.reg
+  %c = lvx.move %cond : (!lvx.reg<r1>) -> !lvx.reg
   lvx_cf.cond_br wnez %c : !lvx.reg, ^bb1, ^bb2
 ^bb1:
   lvx_cf.br ^bb2
 ^bb2:
   %r = lvx.addd %ov, %ov : (!lvx.reg, !lvx.reg) -> !lvx.reg
-  %p = lvx.mv %r : (!lvx.reg) -> !lvx.reg<r0>
+  %p = lvx.move %r : (!lvx.reg) -> !lvx.reg<r0>
   lvx_func.return %p : !lvx.reg<r0>
 }
 
@@ -83,7 +83,7 @@ lvx_func.func @branches(%a: !lvx.reg<r0>, %cond: !lvx.reg<r1>) -> !lvx.reg<r0> {
 // CHECK-NEXT: %7 : [8, 9]
 // CHECK-NEXT: %6 : [10, 11] fixed=r0
 lvx_func.func @loop(%a: !lvx.reg<r0>) -> !lvx.reg<r0> {
-  %ov = lvx.mv %a : (!lvx.reg<r0>) -> !lvx.reg
+  %ov = lvx.move %a : (!lvx.reg<r0>) -> !lvx.reg
   %lb = lvx.li 0 : i64 : !lvx.reg
   %ub = lvx.li 10 : i64 : !lvx.reg
   %step = lvx.li 1 : i64 : !lvx.reg
@@ -93,7 +93,7 @@ lvx_func.func @loop(%a: !lvx.reg<r0>) -> !lvx.reg<r0> {
     %use = lvx.addd %acc, %ov : (!lvx.reg, !lvx.reg) -> !lvx.reg
     lvx_scf.yield %use : !lvx.reg
   }
-  %p = lvx.mv %r : (!lvx.reg) -> !lvx.reg<r0>
+  %p = lvx.move %r : (!lvx.reg) -> !lvx.reg<r0>
   lvx_func.return %p : !lvx.reg<r0>
 }
 
@@ -138,6 +138,6 @@ lvx_func.func @nested_captured_bound(%a: !lvx.reg<r0>) -> !lvx.reg<r0> {
     }
     lvx_scf.yield %r2 : !lvx.reg
   }
-  %p = lvx.mv %r : (!lvx.reg) -> !lvx.reg<r0>
+  %p = lvx.move %r : (!lvx.reg) -> !lvx.reg<r0>
   lvx_func.return %p : !lvx.reg<r0>
 }

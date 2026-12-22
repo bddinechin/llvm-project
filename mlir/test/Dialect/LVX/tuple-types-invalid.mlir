@@ -89,6 +89,6 @@ func.func @concat_pinned(%lo: !lvx.pair<r4r5>, %hi: !lvx.pair<r8r9>) {
 // A copy does not change register file.
 func.func @mv_width(%p: !lvx.pair) {
   // expected-error @below {{source and result must be the same width}}
-  %0 = "lvx.mv"(%p) : (!lvx.pair) -> !lvx.reg
+  %0 = "lvx.move"(%p) : (!lvx.pair) -> !lvx.reg
   return
 }

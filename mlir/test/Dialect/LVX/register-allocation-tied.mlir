@@ -13,14 +13,14 @@
 // register of its own, while the ffma keeps the channel's register.
 // CHECK-LABEL: lvx_func.func @recurrent_accumulator_read_after
 // CHECK:       ^bb0(%{{.*}}: !lvx.reg<r{{[0-9]+}}>, %[[ACC:.*]]: !lvx.reg<[[R:r[0-9]+]]>):
-// CHECK:         %[[KEEP:.*]] = lvx.mv %[[ACC]] : (!lvx.reg<[[R]]>) -> !lvx.reg<[[K:r[0-9]+]]>
+// CHECK:         %[[KEEP:.*]] = lvx.move %[[ACC]] : (!lvx.reg<[[R]]>) -> !lvx.reg<[[K:r[0-9]+]]>
 // CHECK:         lvx.ffmaw %{{.*}}, %{{.*}}, %[[ACC]] : ({{.*}}, !lvx.reg<[[R]]>) -> !lvx.reg<[[R]]>
 // CHECK:         lvx.fmulw %[[KEEP]], %{{.*}} : (!lvx.reg<[[K]]>,
 // CHECK-NOT:     lvx.fmulw %[[ACC]]
 lvx_func.func @recurrent_accumulator_read_after(%arg0: !lvx.reg<r0>, %arg1: !lvx.reg<r1>, %arg2: !lvx.reg<r2>) -> !lvx.reg<r0> {
-  %0 = lvx.mv %arg0 : (!lvx.reg<r0>) -> !lvx.reg
-  %1 = lvx.mv %arg1 : (!lvx.reg<r1>) -> !lvx.reg
-  %2 = lvx.mv %arg2 : (!lvx.reg<r2>) -> !lvx.reg
+  %0 = lvx.move %arg0 : (!lvx.reg<r0>) -> !lvx.reg
+  %1 = lvx.move %arg1 : (!lvx.reg<r1>) -> !lvx.reg
+  %2 = lvx.move %arg2 : (!lvx.reg<r2>) -> !lvx.reg
   %3 = lvx.li 0 : index : !lvx.reg
   %4 = lvx.li 1 : index : !lvx.reg
   %5 = lvx.li 64 : index : !lvx.reg
@@ -37,20 +37,20 @@ lvx_func.func @recurrent_accumulator_read_after(%arg0: !lvx.reg<r0>, %arg1: !lvx
     lvx.sw %14, %15, 0 : i64 : (!lvx.reg, !lvx.reg)
     lvx_scf.yield %13 : !lvx.reg
   }
-  %8 = lvx.mv %7 : (!lvx.reg) -> !lvx.reg<r0>
+  %8 = lvx.move %7 : (!lvx.reg) -> !lvx.reg<r0>
   lvx_func.return %8 : !lvx.reg<r0>
 }
 
 // A reader BEFORE the ffma needs nothing: it reads before the write. No copy.
 // CHECK-LABEL: lvx_func.func @recurrent_accumulator_read_before
 // CHECK:       ^bb0(%{{.*}}: !lvx.reg<r{{[0-9]+}}>, %[[ACC2:.*]]: !lvx.reg<[[R2:r[0-9]+]]>):
-// CHECK-NOT:     lvx.mv
+// CHECK-NOT:     lvx.move
 // CHECK:         lvx.fmulw %[[ACC2]]
 // CHECK:         lvx.ffmaw %{{.*}}, %{{.*}}, %[[ACC2]] : ({{.*}}, !lvx.reg<[[R2]]>) -> !lvx.reg<[[R2]]>
 lvx_func.func @recurrent_accumulator_read_before(%arg0: !lvx.reg<r0>, %arg1: !lvx.reg<r1>, %arg2: !lvx.reg<r2>) -> !lvx.reg<r0> {
-  %0 = lvx.mv %arg0 : (!lvx.reg<r0>) -> !lvx.reg
-  %1 = lvx.mv %arg1 : (!lvx.reg<r1>) -> !lvx.reg
-  %2 = lvx.mv %arg2 : (!lvx.reg<r2>) -> !lvx.reg
+  %0 = lvx.move %arg0 : (!lvx.reg<r0>) -> !lvx.reg
+  %1 = lvx.move %arg1 : (!lvx.reg<r1>) -> !lvx.reg
+  %2 = lvx.move %arg2 : (!lvx.reg<r2>) -> !lvx.reg
   %3 = lvx.li 0 : index : !lvx.reg
   %4 = lvx.li 1 : index : !lvx.reg
   %5 = lvx.li 64 : index : !lvx.reg
@@ -67,7 +67,7 @@ lvx_func.func @recurrent_accumulator_read_before(%arg0: !lvx.reg<r0>, %arg1: !lv
     lvx.sw %14, %15, 0 : i64 : (!lvx.reg, !lvx.reg)
     lvx_scf.yield %13 : !lvx.reg
   }
-  %8 = lvx.mv %7 : (!lvx.reg) -> !lvx.reg<r0>
+  %8 = lvx.move %7 : (!lvx.reg) -> !lvx.reg<r0>
   lvx_func.return %8 : !lvx.reg<r0>
 }
 
@@ -77,12 +77,12 @@ lvx_func.func @recurrent_accumulator_read_before(%arg0: !lvx.reg<r0>, %arg1: !lv
 // keeps a register the ffma never writes.
 // CHECK-LABEL: lvx_func.func @captured_accumulator
 // CHECK:         %[[INIT:.*]] = lvx.li 0.000000e+00 : f32 : !lvx.reg<[[I:r[0-9]+]]>
-// CHECK:         %[[PRIV:.*]] = lvx.mv %[[INIT]] : (!lvx.reg<[[I]]>) -> !lvx.reg<[[P:r[0-9]+]]>
+// CHECK:         %[[PRIV:.*]] = lvx.move %[[INIT]] : (!lvx.reg<[[I]]>) -> !lvx.reg<[[P:r[0-9]+]]>
 // CHECK:         lvx.ffmaw %{{.*}}, %{{.*}}, %[[PRIV]] : ({{.*}}, !lvx.reg<[[P]]>) -> !lvx.reg<[[P]]>
 lvx_func.func @captured_accumulator(%arg0: !lvx.reg<r0>, %arg1: !lvx.reg<r1>, %arg2: !lvx.reg<r2>) {
-  %0 = lvx.mv %arg0 : (!lvx.reg<r0>) -> !lvx.reg
-  %1 = lvx.mv %arg1 : (!lvx.reg<r1>) -> !lvx.reg
-  %2 = lvx.mv %arg2 : (!lvx.reg<r2>) -> !lvx.reg
+  %0 = lvx.move %arg0 : (!lvx.reg<r0>) -> !lvx.reg
+  %1 = lvx.move %arg1 : (!lvx.reg<r1>) -> !lvx.reg
+  %2 = lvx.move %arg2 : (!lvx.reg<r2>) -> !lvx.reg
   %3 = lvx.li 0 : index : !lvx.reg
   %4 = lvx.li 1 : index : !lvx.reg
   %5 = lvx.li 64 : index : !lvx.reg

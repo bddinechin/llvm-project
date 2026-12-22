@@ -21,7 +21,7 @@ def LVXFunc_Dialect : Dialect {
     $r0-$r11, up to 4 results returned in $r0-$r3, return address in $ra.
     A function's entry-block argument/result types should be pinned
     physical registers (`!lvx.reg<r0>`, ...); the body copies each into a
-    fresh virtual register via `lvx.mv` before running on virtual
+    fresh virtual register via `lvx.move` before running on virtual
     registers, mirroring the paper's `rv.mv` ABI copy-in pattern.
   }];
 }

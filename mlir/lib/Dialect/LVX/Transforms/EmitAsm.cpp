@@ -121,11 +121,11 @@ private:
     return ("$" + spellingOf({loc->base + index, 1})).str();
   }
 
-  /// `lvx.mv` at every width: `copyd $rd = $rs`; `catdq $rd = $rs.lo,
+  /// `lvx.move` at every width: `copyd $rd = $rs`; `catdq $rd = $rs.lo,
   /// $rs.hi`, the ISA's pair copy taking two singles, spelled as the singles
   /// they are; and for a quad one `catdq` per half, in one bundle
   /// (`lvxPrintedCount`) -- the ISA has no quad copy since `copyo` retired.
-  LogicalResult emitMv(MvOp mv) {
+  LogicalResult emitMove(MoveOp mv) {
     switch (widthOf(mv.getResult().getType())) {
     case 1:
       return emitUnary(mv, "copyd");
@@ -133,7 +133,7 @@ private:
     case 4:
       break;
     default:
-      llvm_unreachable("lvx.mv is 1, 2 or 4 units wide");
+      llvm_unreachable("lvx.move is 1, 2 or 4 units wide");
     }
     std::optional<PhysLoc> rd = pinnedLoc(mv.getResult().getType());
     std::optional<PhysLoc> rs = pinnedLoc(mv.getSource().getType());
@@ -567,7 +567,7 @@ private:
                << endOfOp();
           return success();
         })
-        .Case([&](MvOp mv) { return emitMv(mv); })
+        .Case([&](MoveOp mv) { return emitMove(mv); })
         // A lane of a pinned tuple is a register, not an instruction: the
         // allocator typed the result as that register (lvx-mlir/docs/
         // RegisterAllocation.md, "Lane views"), and there is nothing to emit.

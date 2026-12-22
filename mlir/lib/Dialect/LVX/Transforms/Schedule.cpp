@@ -101,7 +101,7 @@ constexpr StringLiteral kCycleAttr = "cycle";
 
 /// The mnemonic of the instruction `op` prints, which is the key into the
 /// generated tables. A pseudo that prints nothing has none; a pseudo that
-/// prints a real instruction (`lvx.li` prints `maked`, `lvx.mv` a copy at
+/// prints a real instruction (`lvx.li` prints `maked`, `lvx.move` a copy at
 /// its width) is that instruction.
 /// The instruction `op` really is. An `lvx.guarded` is a prefix wrapped round
 /// one instruction: what it reserves, reads, writes and prints is that

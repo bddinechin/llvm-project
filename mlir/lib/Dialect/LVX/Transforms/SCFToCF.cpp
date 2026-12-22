@@ -152,7 +152,7 @@ static void lowerForHardware(lvx_scf::ForOp forOp, int64_t step) {
     trip = builder.create<SrsdImmOp>(
         loc, tripTy, trip, IntegerAttr::get(i64, llvm::Log2_64(step)));
   }
-  Value ivInit = builder.create<MvOp>(loc, indVarTy, forOp.getLowerBound());
+  Value ivInit = builder.create<MoveOp>(loc, indVarTy, forOp.getLowerBound());
   SmallVector<Value> bodyOperands{ivInit};
   llvm::append_range(bodyOperands, forOp.getInitArgs());
   SmallVector<Value> exitOperands(forOp.getInitArgs());
@@ -204,7 +204,7 @@ static void lowerForBranch(lvx_scf::ForOp forOp) {
   // initArg/bodyIterArg/yieldOperand/result by Step 2/3), the lower bound
   // feeding the *first* iteration has no such guarantee -- it's an
   // ordinary, independently-allocated item that may have landed on a
-  // different register by sheer allocation order. An explicit `lvx.mv`
+  // different register by sheer allocation order. An explicit `lvx.move`
   // copy-in on the entry edge closes that gap unconditionally (cheap even
   // when it happens to be a same-register copy).
   // Note: `forOp.getInductionVar()`/`getBody()` resolve via `forOp`'s own
@@ -222,7 +222,7 @@ static void lowerForBranch(lvx_scf::ForOp forOp) {
 
   // Entry: currentBlock -> header(lb-copied-into-iv-reg, init...).
   builder.setInsertionPointToEnd(currentBlock);
-  Value lbCopy = builder.create<MvOp>(loc, indVarTy, forOp.getLowerBound());
+  Value lbCopy = builder.create<MoveOp>(loc, indVarTy, forOp.getLowerBound());
   SmallVector<Value> entryArgs{lbCopy};
   llvm::append_range(entryArgs, forOp.getInitArgs());
   builder.create<lvx_cf::BranchOp>(loc, header, entryArgs);

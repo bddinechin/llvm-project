@@ -6,7 +6,7 @@
 //
 //===----------------------------------------------------------------------===//
 //
-// An `lvx.mv` whose source and destination ended up in the same register is
+// An `lvx.move` whose source and destination ended up in the same register is
 // `copyd $r2 = $r2`. These are not a mistake upstream -- the ABI copy-in and
 // copy-out, the loop-carried channel moves and the tied-accumulator
 // preserving copies are all emitted before anyone knows which registers they
@@ -35,7 +35,7 @@
 namespace mlir {
 namespace lvx {
 
-/// Erase every `lvx.mv` in `func` whose source and result are the same
+/// Erase every `lvx.move` in `func` whose source and result are the same
 /// physical register, forwarding its uses to the source. Types must already
 /// be pinned, so this is only meaningful after register allocation.
 void eraseIdentityCopies(lvx_func::FuncOp func);

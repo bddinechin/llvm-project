@@ -20,7 +20,7 @@
 // Straight-line code: every op gets its own `;;`-terminated bundle. The two
 // ABI copy-ins this function starts from are not here -- `%a` and `%b` die at
 // the `addd` that reads them, so its result takes r1 and the copies became
-// identities the allocation sweep removed (2026-10-14). `lvx.mv`/`lvx.li`
+// identities the allocation sweep removed (2026-10-14). `lvx.move`/`lvx.li`
 // still lower to real `copyd`/`maked` where a copy survives: see `loop:`.
 // CHECK-LABEL: straight:
 // CHECK-NEXT: addd $r1 = $r0, $r1
@@ -36,11 +36,11 @@
 // size -- an identity copy left in place still occupies a TINY slot, the
 // resource that binds a bundle on this machine.
 lvx_func.func @straight(%a: !lvx.reg<r0>, %b: !lvx.reg<r1>) -> !lvx.reg<r0> {
-  %0 = lvx.mv %a : (!lvx.reg<r0>) -> !lvx.reg
-  %1 = lvx.mv %b : (!lvx.reg<r1>) -> !lvx.reg
+  %0 = lvx.move %a : (!lvx.reg<r0>) -> !lvx.reg
+  %1 = lvx.move %b : (!lvx.reg<r1>) -> !lvx.reg
   %2 = lvx.addd %0, %1 : (!lvx.reg, !lvx.reg) -> !lvx.reg
   %3 = lvx.muld %2, %0 : (!lvx.reg, !lvx.reg) -> !lvx.reg
-  %4 = lvx.mv %3 : (!lvx.reg) -> !lvx.reg<r0>
+  %4 = lvx.move %3 : (!lvx.reg) -> !lvx.reg<r0>
   lvx_func.return %4 : !lvx.reg<r0>
 }
 
@@ -56,10 +56,10 @@ lvx_func.func @straight(%a: !lvx.reg<r0>, %b: !lvx.reg<r1>) -> !lvx.reg<r0> {
 // CHECK-NEXT: ;;
 // CHECK-NEXT: .global branches
 lvx_func.func @subtract(%a: !lvx.reg<r0>, %b: !lvx.reg<r1>) -> !lvx.reg<r0> {
-  %0 = lvx.mv %a : (!lvx.reg<r0>) -> !lvx.reg
-  %1 = lvx.mv %b : (!lvx.reg<r1>) -> !lvx.reg
+  %0 = lvx.move %a : (!lvx.reg<r0>) -> !lvx.reg
+  %1 = lvx.move %b : (!lvx.reg<r1>) -> !lvx.reg
   %2 = lvx.sbfd %1, %0 : (!lvx.reg, !lvx.reg) -> !lvx.reg
-  %3 = lvx.mv %2 : (!lvx.reg) -> !lvx.reg<r0>
+  %3 = lvx.move %2 : (!lvx.reg) -> !lvx.reg<r0>
   lvx_func.return %3 : !lvx.reg<r0>
 }
 
@@ -92,14 +92,14 @@ lvx_func.func @subtract(%a: !lvx.reg<r0>, %b: !lvx.reg<r1>) -> !lvx.reg<r0> {
 // size -- an identity copy left in place still occupies a TINY slot, the
 // resource that binds a bundle on this machine.
 lvx_func.func @branches(%a: !lvx.reg<r0>, %cond: !lvx.reg<r1>) -> !lvx.reg<r0> {
-  %ov = lvx.mv %a : (!lvx.reg<r0>) -> !lvx.reg
-  %c = lvx.mv %cond : (!lvx.reg<r1>) -> !lvx.reg
+  %ov = lvx.move %a : (!lvx.reg<r0>) -> !lvx.reg
+  %c = lvx.move %cond : (!lvx.reg<r1>) -> !lvx.reg
   lvx_cf.cond_br wnez %c : !lvx.reg, ^bb1, ^bb2
 ^bb1:
   lvx_cf.br ^bb2
 ^bb2:
   %r = lvx.addd %ov, %ov : (!lvx.reg, !lvx.reg) -> !lvx.reg
-  %p = lvx.mv %r : (!lvx.reg) -> !lvx.reg<r0>
+  %p = lvx.move %r : (!lvx.reg) -> !lvx.reg<r0>
   lvx_func.return %p : !lvx.reg<r0>
 }
 
@@ -149,7 +149,7 @@ lvx_func.func @branches(%a: !lvx.reg<r0>, %cond: !lvx.reg<r1>) -> !lvx.reg<r0> {
 // CHECK-NEXT: ;;
 // CHECK-NEXT: .global divmod
 lvx_func.func @loop(%a: !lvx.reg<r0>) -> !lvx.reg<r0> {
-  %ov = lvx.mv %a : (!lvx.reg<r0>) -> !lvx.reg
+  %ov = lvx.move %a : (!lvx.reg<r0>) -> !lvx.reg
   %lb = lvx.li 0 : i64 : !lvx.reg
   %ub = lvx.li 10 : i64 : !lvx.reg
   %step = lvx.li 1 : i64 : !lvx.reg
@@ -159,7 +159,7 @@ lvx_func.func @loop(%a: !lvx.reg<r0>) -> !lvx.reg<r0> {
     %use = lvx.addd %acc, %ov : (!lvx.reg, !lvx.reg) -> !lvx.reg
     lvx_scf.yield %use : !lvx.reg
   }
-  %p = lvx.mv %r : (!lvx.reg) -> !lvx.reg<r0>
+  %p = lvx.move %r : (!lvx.reg) -> !lvx.reg<r0>
   lvx_func.return %p : !lvx.reg<r0>
 }
 
@@ -185,19 +185,19 @@ lvx_func.func @loop(%a: !lvx.reg<r0>) -> !lvx.reg<r0> {
 // size -- an identity copy left in place still occupies a TINY slot, the
 // resource that binds a bundle on this machine.
 lvx_func.func @divmod(%a: !lvx.reg<r0>, %b: !lvx.reg<r1>) -> !lvx.reg<r0> {
-  %0 = lvx.mv %a : (!lvx.reg<r0>) -> !lvx.reg
-  %1 = lvx.mv %b : (!lvx.reg<r1>) -> !lvx.reg
+  %0 = lvx.move %a : (!lvx.reg<r0>) -> !lvx.reg
+  %1 = lvx.move %b : (!lvx.reg<r1>) -> !lvx.reg
   %qr = lvx.divmodd %0, %1 : (!lvx.reg, !lvx.reg) -> !lvx.pair
   %q = lvx.lane %qr[0] : (!lvx.pair) -> !lvx.reg
   %r = lvx.lane %qr[1] : (!lvx.pair) -> !lvx.reg
   %sum = lvx.addd %q, %r : (!lvx.reg, !lvx.reg) -> !lvx.reg
-  %p = lvx.mv %sum : (!lvx.reg) -> !lvx.reg<r0>
+  %p = lvx.move %sum : (!lvx.reg) -> !lvx.reg<r0>
   lvx_func.return %p : !lvx.reg<r0>
 }
 
 // Pair ops print their tuple operands by primary name: `splatwq $r2r3 =
 // $r1`, `lq`/`sq` with a pair, `ffmawq` with its tied accumulator dropped
-// from the printed shape, and `lvx.mv` of a pair as `catdq` from the
+// from the printed shape, and `lvx.move` of a pair as `catdq` from the
 // source's two lanes.
 // CHECK-LABEL: pairs:
 // CHECK-NEXT: splatwq $r2r3 = $r1
@@ -220,7 +220,7 @@ lvx_func.func @pairs(%base: !lvx.reg<r0>, %x: !lvx.reg<r1>) {
   %acc = lvx.lq %base, 0 : i64 : (!lvx.reg<r0>) -> !lvx.pair
   %v = lvx.lq %base, 16 : i64 : (!lvx.reg<r0>) -> !lvx.pair
   %f = lvx.ffmawq %s, %v, %acc : (!lvx.pair, !lvx.pair, !lvx.pair) -> !lvx.pair
-  %c = lvx.mv %f : (!lvx.pair) -> !lvx.pair
+  %c = lvx.move %f : (!lvx.pair) -> !lvx.pair
   lvx.sq %c, %base, 0 : i64 : (!lvx.pair, !lvx.reg<r0>)
   lvx_func.return
 }
@@ -254,7 +254,7 @@ lvx_func.func @composite(%base: !lvx.reg<r0>, %x: !lvx.reg<r1>) {
   lvx_func.return
 }
 
-// A quad `lvx.mv` is one `catdq` per half, issued together under one `;;`
+// A quad `lvx.move` is one `catdq` per half, issued together under one `;;`
 // as lvx-gcc prints it: the ISA has no quad copy since `copyo` retired. Half
 // k of the destination takes the source's singles 2k and 2k+1.
 // CHECK-LABEL: quadcopy:
@@ -266,7 +266,7 @@ lvx_func.func @composite(%base: !lvx.reg<r0>, %x: !lvx.reg<r1>) {
 // CHECK-NOT: copyo
 lvx_func.func @quadcopy(%base: !lvx.reg<r0>) {
   %v = lvx.lo %base, 0 : i64 : (!lvx.reg<r0>) -> !lvx.quad
-  %c = lvx.mv %v : (!lvx.quad) -> !lvx.quad
+  %c = lvx.move %v : (!lvx.quad) -> !lvx.quad
   lvx.so %v, %base, 32 : i64 : (!lvx.quad, !lvx.reg<r0>)
   lvx.so %c, %base, 0 : i64 : (!lvx.quad, !lvx.reg<r0>)
   lvx_func.return
@@ -337,14 +337,14 @@ lvx_func.func @shuffles(%base: !lvx.reg<r0>) {
 // CHECK-NEXT: .global loop_step2
 lvx_func.func @ffma(%a: !lvx.reg<r0>, %b: !lvx.reg<r1>, %c: !lvx.reg<r2>,
                     %d: !lvx.reg<r3>, %acc0: !lvx.reg<r4>) -> !lvx.reg<r0> {
-  %0 = lvx.mv %a : (!lvx.reg<r0>) -> !lvx.reg
-  %1 = lvx.mv %b : (!lvx.reg<r1>) -> !lvx.reg
-  %2 = lvx.mv %c : (!lvx.reg<r2>) -> !lvx.reg
-  %3 = lvx.mv %d : (!lvx.reg<r3>) -> !lvx.reg
-  %4 = lvx.mv %acc0 : (!lvx.reg<r4>) -> !lvx.reg
+  %0 = lvx.move %a : (!lvx.reg<r0>) -> !lvx.reg
+  %1 = lvx.move %b : (!lvx.reg<r1>) -> !lvx.reg
+  %2 = lvx.move %c : (!lvx.reg<r2>) -> !lvx.reg
+  %3 = lvx.move %d : (!lvx.reg<r3>) -> !lvx.reg
+  %4 = lvx.move %acc0 : (!lvx.reg<r4>) -> !lvx.reg
   %5 = lvx.ffmad %0, %1, %4 : (!lvx.reg, !lvx.reg, !lvx.reg) -> !lvx.reg
   %6 = lvx.ffmsd %2, %3, %5 : (!lvx.reg, !lvx.reg, !lvx.reg) -> !lvx.reg
-  %p = lvx.mv %6 : (!lvx.reg) -> !lvx.reg<r0>
+  %p = lvx.move %6 : (!lvx.reg) -> !lvx.reg<r0>
   lvx_func.return %p : !lvx.reg<r0>
 }
 
@@ -385,7 +385,7 @@ lvx_func.func @ffma(%a: !lvx.reg<r0>, %b: !lvx.reg<r1>, %c: !lvx.reg<r2>,
 // CHECK-NEXT: ;;
 // CHECK-NEXT: .global rounding
 lvx_func.func @loop_step2(%a: !lvx.reg<r0>) -> !lvx.reg<r0> {
-  %ov = lvx.mv %a : (!lvx.reg<r0>) -> !lvx.reg
+  %ov = lvx.move %a : (!lvx.reg<r0>) -> !lvx.reg
   %lb = lvx.li 0 : i64 : !lvx.reg
   %ub = lvx.li 10 : i64 : !lvx.reg
   %step = lvx.li 2 : i64 : !lvx.reg
@@ -395,7 +395,7 @@ lvx_func.func @loop_step2(%a: !lvx.reg<r0>) -> !lvx.reg<r0> {
     %use = lvx.addd %acc, %ov : (!lvx.reg, !lvx.reg) -> !lvx.reg
     lvx_scf.yield %use : !lvx.reg
   }
-  %p = lvx.mv %r : (!lvx.reg) -> !lvx.reg<r0>
+  %p = lvx.move %r : (!lvx.reg) -> !lvx.reg<r0>
   lvx_func.return %p : !lvx.reg<r0>
 }
 
@@ -494,7 +494,7 @@ lvx_func.func @splat_imm(%base: !lvx.reg<r0>) {
 // CHECK-NEXT: ret
 // CHECK-NEXT: ;;
 lvx_func.func @loop_step3(%a: !lvx.reg<r0>) -> !lvx.reg<r0> {
-  %ov = lvx.mv %a : (!lvx.reg<r0>) -> !lvx.reg
+  %ov = lvx.move %a : (!lvx.reg<r0>) -> !lvx.reg
   %lb = lvx.li 0 : i64 : !lvx.reg
   %ub = lvx.li 10 : i64 : !lvx.reg
   %step = lvx.li 3 : i64 : !lvx.reg
@@ -504,6 +504,6 @@ lvx_func.func @loop_step3(%a: !lvx.reg<r0>) -> !lvx.reg<r0> {
     %use = lvx.addd %acc, %ov : (!lvx.reg, !lvx.reg) -> !lvx.reg
     lvx_scf.yield %use : !lvx.reg
   }
-  %p = lvx.mv %r : (!lvx.reg) -> !lvx.reg<r0>
+  %p = lvx.move %r : (!lvx.reg) -> !lvx.reg<r0>
   lvx_func.return %p : !lvx.reg<r0>
 }

@@ -56,7 +56,7 @@
 // LOOP: lvx_func.return
 
 // LOOP-LABEL: lvx_func.func @runtime
-// LOOP: %[[N:.*]] = lvx.mv %arg1
+// LOOP: %[[N:.*]] = lvx.move %arg1
 // LOOP: %[[M:.*]] = lvx.sbfd %{{.*}}, %[[N]]
 // LOOP: %[[Q:.*]] = lvx.srsd_i %[[M]], 2
 // LOOP: %[[SPAN:.*]] = lvx.slld_i %[[Q]], 2
@@ -185,14 +185,14 @@ lvx_func.func @constant_remainder(%x: !lvx.reg<r0>) -> !lvx.reg<r0> {
     %s = lvx.addd %acc, %v : (!lvx.reg, !lvx.reg) -> !lvx.reg
     lvx_scf.yield %s : !lvx.reg
   }
-  %o = lvx.mv %r : (!lvx.reg) -> !lvx.reg<r0>
+  %o = lvx.move %r : (!lvx.reg) -> !lvx.reg<r0>
   lvx_func.return %o : !lvx.reg<r0>
 }
 
 // The same sum over a run-time count, by 4.
 lvx_func.func @runtime(%x: !lvx.reg<r0>, %n: !lvx.reg<r1>) -> !lvx.reg<r0> {
   %lo = lvx.li 0 : i64 : !lvx.reg
-  %hi = lvx.mv %n : (!lvx.reg<r1>) -> !lvx.reg
+  %hi = lvx.move %n : (!lvx.reg<r1>) -> !lvx.reg
   %st = lvx.li 1 : i64 : !lvx.reg
   %z = lvx.li 0 : i64 : !lvx.reg
   %r = lvx_scf.for %lo : !lvx.reg to %hi : !lvx.reg step %st : !lvx.reg iter_args(%z) : (!lvx.reg) -> (!lvx.reg) {
@@ -202,7 +202,7 @@ lvx_func.func @runtime(%x: !lvx.reg<r0>, %n: !lvx.reg<r1>) -> !lvx.reg<r0> {
     %s = lvx.addd %acc, %v : (!lvx.reg, !lvx.reg) -> !lvx.reg
     lvx_scf.yield %s : !lvx.reg
   }
-  %o = lvx.mv %r : (!lvx.reg) -> !lvx.reg<r0>
+  %o = lvx.move %r : (!lvx.reg) -> !lvx.reg<r0>
   lvx_func.return %o : !lvx.reg<r0>
 }
 
@@ -237,7 +237,7 @@ lvx_func.func @safelen(%x: !lvx.reg<r0>) {
 
 lvx_func.func @saxpy_n(%x: !lvx.reg<r0>, %y: !lvx.reg<r1>, %a: !lvx.reg<r2>, %n: !lvx.reg<r3>) attributes {lvx.ignore_fp_flags} {
   %lo = lvx.li 0 : i64 : !lvx.reg
-  %hi = lvx.mv %n : (!lvx.reg<r3>) -> !lvx.reg
+  %hi = lvx.move %n : (!lvx.reg<r3>) -> !lvx.reg
   %st = lvx.li 1 : i64 : !lvx.reg
   lvx_scf.for %lo : !lvx.reg to %hi : !lvx.reg step %st : !lvx.reg {
   ^bb0(%i: !lvx.reg):
@@ -254,7 +254,7 @@ lvx_func.func @saxpy_n(%x: !lvx.reg<r0>, %y: !lvx.reg<r1>, %a: !lvx.reg<r2>, %n:
 
 lvx_func.func @saxpy_n_flags(%x: !lvx.reg<r0>, %y: !lvx.reg<r1>, %a: !lvx.reg<r2>, %n: !lvx.reg<r3>) {
   %lo = lvx.li 0 : i64 : !lvx.reg
-  %hi = lvx.mv %n : (!lvx.reg<r3>) -> !lvx.reg
+  %hi = lvx.move %n : (!lvx.reg<r3>) -> !lvx.reg
   %st = lvx.li 1 : i64 : !lvx.reg
   lvx_scf.for %lo : !lvx.reg to %hi : !lvx.reg step %st : !lvx.reg {
   ^bb0(%i: !lvx.reg):

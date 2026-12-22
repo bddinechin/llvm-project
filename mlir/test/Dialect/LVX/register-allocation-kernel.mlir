@@ -18,7 +18,7 @@
 // CHECK: lvx.addd_i {{.*}} -> !lvx.reg<r{{[0-9]+}}>
 lvx_func.func @shadow(%x: !lvx.reg<r0>, %y: !lvx.reg<r1>, %n: !lvx.reg<r2>) {
   %lo = lvx.li 0 : i64 : !lvx.reg
-  %hi = lvx.mv %n : (!lvx.reg<r2>) -> !lvx.reg
+  %hi = lvx.move %n : (!lvx.reg<r2>) -> !lvx.reg
   %st = lvx.li 1 : i64 : !lvx.reg
   lvx_scf.for %lo : !lvx.reg to %hi : !lvx.reg step %st : !lvx.reg {
   ^bb0(%i: !lvx.reg):

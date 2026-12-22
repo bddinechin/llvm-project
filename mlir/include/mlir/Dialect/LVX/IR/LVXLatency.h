@@ -33,7 +33,7 @@ namespace lvx {
 /// nothing, and for anything outside the `lvx` dialect.
 ///
 /// It is not the operation name. A pseudo prints a real instruction whose
-/// timing is the one that applies: `lvx.li` prints `maked`, `lvx.mv` a copy at
+/// timing is the one that applies: `lvx.li` prints `maked`, `lvx.move` a copy at
 /// its width, and `lvx.masked_load`/`masked_store` print the bare access that
 /// the `maskm` prefix governs. Looking the op's own name up instead finds
 /// nothing in the table and silently falls back to the defaults, which is
@@ -52,7 +52,7 @@ inline std::optional<llvm::StringRef> lvxPrintedMnemonic(Operation *op) {
     return lvxPrintedMnemonic(guarded.guardedOp());
   if (isa<LiOp>(op))
     return llvm::StringRef("maked");
-  if (auto mv = dyn_cast<MvOp>(op)) {
+  if (auto mv = dyn_cast<MoveOp>(op)) {
     switch (widthOf(mv.getResult().getType())) {
     case 1:
       return llvm::StringRef("copyd");
@@ -77,7 +77,7 @@ inline std::optional<llvm::StringRef> lvxPrintedMnemonic(Operation *op) {
 }
 
 /// How many times `op` prints the instruction `lvxPrintedMnemonic` names, all
-/// in one bundle: two for a quad `lvx.mv`, one for everything else. A
+/// in one bundle: two for a quad `lvx.move`, one for everything else. A
 /// consumer charges the reservation that many times over; the timing is the
 /// one instruction's, the copies reading and writing in the same cycles.
 ///
@@ -90,7 +90,7 @@ inline std::optional<llvm::StringRef> lvxPrintedMnemonic(Operation *op) {
 inline unsigned lvxPrintedCount(Operation *op) {
   if (auto guarded = dyn_cast<GuardedOp>(op))
     return lvxPrintedCount(guarded.guardedOp());
-  if (auto mv = dyn_cast<MvOp>(op))
+  if (auto mv = dyn_cast<MoveOp>(op))
     return widthOf(mv.getResult().getType()) == 4 ? 2 : 1;
   return 1;
 }
