@@ -9,6 +9,7 @@
 // RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-unroll{factor=4 remainder=superblock}))' | FileCheck %s --check-prefix=SB
 // RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-unroll{factor=2 remainder=guard coalesce=0}))' | FileCheck %s --check-prefix=GUARD
 // RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-unroll{factor=2 remainder=guard coalesce=0},lvx-modulo-schedule{engine=dsp},lvx-pipeline))' | FileCheck %s --check-prefix=GPIPE
+// RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-unroll{factor=2 remainder=guard coalesce=0}))' -o /dev/null 2>&1 | FileCheck %s --check-prefix=REMARK
 
 // AUTO-LABEL: lvx_func.func @saxpy
 // AUTO: %[[STEP:.*]] = lvx.li 2 : i64
@@ -111,6 +112,10 @@
 // Without lvx.ignore_fp_flags (LVX.h) the dead copy's `ffmaw` may not run:
 // over the zeros of its `.s` loads, inf * 0 would raise invalid for an
 // iteration that does not exist. So the same loop takes the remainder loop.
+// The decline is a remark, since the output alone is remainder=loop's.
+// REMARK-DAG: remark: remainder=guard declined: the body holds a loop-carried value; the remainder loop instead
+// REMARK-DAG: remark: remainder=guard declined: the body holds an operation that may raise FP flags; the remainder loop instead (lvx.ignore_fp_flags, -convert-to-lvx=ignore-fp-flags, lets it speculate)
+//
 // GUARD-LABEL: lvx_func.func @saxpy_n_flags
 // GUARD-NOT: lvx.guarded
 // GUARD: lvx.unroll_remainder

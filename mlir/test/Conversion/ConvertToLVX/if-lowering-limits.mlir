@@ -40,18 +40,20 @@ func.func @if_in_loop(%a: memref<64xi32>, %b: memref<64xi32>,
 // -----
 
 // A result is a phi at the join, which on LVX is a select and not a branch:
-// `arith.select` is one `cmoved`/`blend*`, and `-canonicalize` turns a
-// result-carrying `scf.if` with pure arms into exactly that. Lowering it to a
-// diamond here would also hit a conversion-framework limit -- a pattern
-// cannot get the *converted* operands of a yield in a region it is inlining,
-// so the originals leave an unresolved `!lvx.reg`-to-`i32` materialization
-// alive past the conversion.
+// the pass hoists the arms of a result-carrying `scf.if` and selects
+// (if-result-select.mlir). An arm op that cannot run unconditionally -- here a
+// load, which may fault -- stops that, and the diagnostic names it. Lowering
+// it to a diamond here would also hit a conversion-framework limit -- a
+// pattern cannot get the *converted* operands of a yield in a region it is
+// inlining, so the originals leave an unresolved `!lvx.reg`-to-`i32`
+// materialization alive past the conversion.
 func.func @if_with_result(%a: memref<4xi32>, %c: i1) -> i32 {
   %i = arith.constant 0 : index
-  %x = memref.load %a[%i] : memref<4xi32>
-  // expected-error @+2 {{an scf.if with results is not lowered}}
+  // expected-error @+2 {{an scf.if with results is lowered only as arith.select}}
   // expected-error @+1 {{failed to legalize operation 'scf.if'}}
   %r = scf.if %c -> i32 {
+    // expected-note @+1 {{this 'memref.load'}}
+    %x = memref.load %a[%i] : memref<4xi32>
     scf.yield %x : i32
   } else {
     %z = arith.constant 0 : i32

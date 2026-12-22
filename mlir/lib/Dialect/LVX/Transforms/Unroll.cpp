@@ -493,9 +493,15 @@ struct LVXUnrollPass : public lvx::impl::LVXUnrollPassBase<LVXUnrollPass> {
     bool guard = remainder == "guard";
     if (guard)
       if (std::optional<StringRef> why = unguardable(loop)) {
-        LLVM_DEBUG(llvm::dbgs() << "lvx-unroll: " << loop.getLoc()
-                                << " remainder=guard declined (" << *why
-                                << "); the remainder loop instead\n");
+        // A remark, not a debug line: the output is then byte-identical to
+        // remainder=loop, which is confusing unless something says so.
+        InFlightDiagnostic remark = loop.emitRemark()
+                                    << "remainder=guard declined: the body "
+                                       "holds "
+                                    << *why << "; the remainder loop instead";
+        if (why->contains("FP flags"))
+          remark << " (lvx.ignore_fp_flags, -convert-to-lvx=ignore-fp-flags, "
+                    "lets it speculate)";
         guard = false;
       }
     if (guard)

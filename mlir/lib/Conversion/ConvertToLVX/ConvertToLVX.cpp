@@ -26,6 +26,8 @@
 #include "mlir/Dialect/Vector/IR/VectorOps.h"
 #include "mlir/Dialect/UB/IR/UBOps.h"
 #include "mlir/IR/IRMapping.h"
+#include "mlir/IR/TypeUtilities.h"
+#include "mlir/Interfaces/SideEffectInterfaces.h"
 #include "mlir/Pass/Pass.h"
 #include "mlir/Transforms/DialectConversion.h"
 
@@ -49,6 +51,78 @@ using mlir::lvx::Register;
 // from the generated LVXConvention.inc rather than transcribed.
 static constexpr unsigned kMaxAbiArgRegs = lvx::kNumAbiArgRegs;
 static constexpr unsigned kMaxAbiResultRegs = lvx::kNumAbiResultRegs;
+
+/// True when `op` or an enclosing op carries `lvx.ignore_fp_flags`.
+static bool ignoresFPFlags(Operation *op) {
+  for (Operation *p = op; p; p = p->getParentOp())
+    if (p->hasAttr(lvx::kIgnoreFPFlagsAttr))
+      return true;
+  return false;
+}
+
+/// May `op` raise an IEEE flag? Upstream calls `arith.addf` and its kin
+/// `Pure`, which is right for MLIR and wrong for the sticky flags: the LVX
+/// instructions they become are `Pure;RaisesFPFlags` (lvx-mds 471f13b) and the
+/// dialect speculates them only under `lvx.ignore_fp_flags`. At this level the
+/// test is the type: anything computing on a float may raise, except the few
+/// ops that only move or re-sign bits.
+static bool mayRaiseFPFlags(Operation *op) {
+  if (isa<arith::ConstantOp, arith::SelectOp, arith::BitcastOp, arith::NegFOp,
+          math::AbsFOp, math::CopySignOp, vector::BroadcastOp>(op))
+    return false;
+  auto isFloaty = [](Type t) { return isa<FloatType>(getElementTypeOrSelf(t)); };
+  return llvm::any_of(op->getOperandTypes(), isFloaty) ||
+         llvm::any_of(op->getResultTypes(), isFloaty);
+}
+
+/// The first operation in the arms of `ifOp` that cannot run unconditionally
+/// before it, or null when every one can: no regions, no memory effects,
+/// speculatable (so no division that can trap), and no FP arithmetic unless
+/// the flags are ignored. Operands may come from outside the `scf.if` or from
+/// an earlier op of the same arm.
+static Operation *firstUnhoistableArmOp(scf::IfOp ifOp) {
+  bool ignoreFP = ignoresFPFlags(ifOp);
+  for (Region *arm : {&ifOp.getThenRegion(), &ifOp.getElseRegion()}) {
+    if (arm->empty())
+      continue;
+    for (Operation &op : arm->front().without_terminator())
+      if (op.getNumRegions() != 0 || !isMemoryEffectFree(&op) ||
+          !isSpeculatable(&op) || (!ignoreFP && mayRaiseFPFlags(&op)))
+        return &op;
+  }
+  return nullptr;
+}
+
+/// A result-carrying `scf.if` whose arms can all be speculated becomes the
+/// arms' ops followed by one `arith.select` per result, which lowers to
+/// `cmoved`, `cmoveq`/`cmoveo` or `blend*`. Upstream's `-canonicalize` does
+/// the select only when the yielded values are defined *outside* the arms;
+/// hoisting first makes every such `scf.if` that shape. Innermost first, so an
+/// inner `scf.if` turned into selects can be hoisted out of an outer one.
+static void selectsFromSpeculatableIfs(Operation *root) {
+  SmallVector<scf::IfOp> ifs;
+  root->walk([&](scf::IfOp ifOp) {
+    if (ifOp.getNumResults() != 0 && !ifOp.getElseRegion().empty())
+      ifs.push_back(ifOp);
+  });
+  for (scf::IfOp ifOp : ifs) {
+    if (firstUnhoistableArmOp(ifOp))
+      continue;
+    for (Region *arm : {&ifOp.getThenRegion(), &ifOp.getElseRegion()})
+      for (Operation &op :
+           llvm::make_early_inc_range(arm->front().without_terminator()))
+        op.moveBefore(ifOp);
+    OpBuilder b(ifOp);
+    SmallVector<Value> results;
+    for (auto [t, f] : llvm::zip(ifOp.thenYield().getOperands(),
+                                 ifOp.elseYield().getOperands()))
+      results.push_back(t == f ? t
+                               : b.create<arith::SelectOp>(
+                                     ifOp.getLoc(), ifOp.getCondition(), t, f));
+    ifOp.replaceAllUsesWith(results);
+    ifOp.erase();
+  }
+}
 
 /// A scalar pattern must not fire on a vector-typed op: it would pick a
 /// mnemonic by "element width" and, on the way, ask a VectorType for its bit
@@ -3675,15 +3749,22 @@ struct IfToLVX : public OpConversionPattern<scf::IfOp> {
     // after allocation for whatever is left. See
     // lvx-mlir/docs/IfConversion.md, "Reachability".
     // A result is a phi at the join, which on LVX is a *select* and not a
-    // branch at all: `arith.select` is one `cmoved` or `blend*`, and
-    // `-canonicalize` already turns a result-carrying `scf.if` with pure arms
-    // into one. `-lvx-if-convert` declines these too, for the same reason, so
-    // lowering them here would buy nothing the select path does not.
-    if (op.getNumResults() != 0)
-      return op.emitError(
-          "an scf.if with results is not lowered: a value crossing the join "
-          "is a select, so run -canonicalize to turn it into arith.select "
-          "(which lowers to cmoved/blend*)");
+    // branch at all: `arith.select` is one `cmoved` or `blend*`. The pass
+    // turns every result-carrying `scf.if` whose arms can be speculated into
+    // selects before the conversion (`selectsFromSpeculatableIfs`); what
+    // reaches here has an arm op that cannot run unconditionally, and
+    // `-lvx-if-convert` declines these too.
+    if (op.getNumResults() != 0) {
+      InFlightDiagnostic diag = op.emitError(
+          "an scf.if with results is lowered only as arith.select, after "
+          "hoisting its arms, and this arm op cannot run unconditionally "
+          "(it has memory effects or regions, may trap, or may raise FP "
+          "flags without ignore-fp-flags)");
+      if (Operation *blocker = firstUnhoistableArmOp(op))
+        diag.attachNote(blocker->getLoc())
+            << "this '" << blocker->getName() << "'";
+      return diag;
+    }
     if (op->getParentOfType<scf::ForOp>() ||
         op->getParentOfType<lvx_scf::ForOp>())
       return op.emitError(
@@ -3984,6 +4065,7 @@ struct ConvertToLVXPass
     MLIRContext *ctx = &getContext();
     if (ignoreFPFlags)
       getOperation()->setAttr(lvx::kIgnoreFPFlagsAttr, UnitAttr::get(ctx));
+    selectsFromSpeculatableIfs(getOperation());
     LVXTypeConverter typeConverter(ctx);
     RewritePatternSet patterns(ctx);
     populateConvertToLVXPatterns(typeConverter, patterns);

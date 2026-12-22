@@ -98,9 +98,10 @@ func.func @speculate_free(%a: memref<4xi32>, %b: memref<4xi32>, %c: i1) {
 // or kept apart (the join takes arguments), both are declines.
 //
 // Written as a `cf` diamond rather than an `scf.if`, because a
-// result-carrying `scf.if` no longer reaches this pass at all -- `IfToLVX`
-// declines it and says to use `arith.select`
-// (test/Conversion/ConvertToLVX/if-lowering-limits.mlir). The shape still has
+// result-carrying `scf.if` no longer reaches this pass at all -- -convert-to-lvx
+// hoists its arms and selects, or refuses it and names the arm op that cannot
+// be hoisted (test/Conversion/ConvertToLVX/if-result-select.mlir and
+// if-lowering-limits.mlir). The shape still has
 // to be declined here: hand-written `cf`, or an `scf.if` some other front end
 // lowered, can still present a join with arguments.
 // CHECK-LABEL: @phi_join
