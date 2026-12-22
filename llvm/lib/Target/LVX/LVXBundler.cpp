@@ -61,6 +61,12 @@
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/raw_ostream.h"
 
+// Only the bundle bounds are wanted from this file, not its rows; it insists
+// on LVX_IMMEDIATE_FORM being defined, so define it empty.
+#define LVX_IMMEDIATE_FORM(Narrow, Form, Bits)
+#include "LVXImmediateExtensions.inc"
+#undef LVX_IMMEDIATE_FORM
+
 using namespace llvm;
 
 #define DEBUG_TYPE "lvx-bundler"
@@ -111,8 +117,8 @@ static cl::opt<bool> AllowAntiDeps(
 // So the real ceilings are LVX_MAXBUNDLEWORDS worth of syllables, and the
 // immediate extensions:
 // The byte cap: one word per issued instruction plus the extension syllables
-// they carry, which LVXInstrInfo.h brings in from the generated
-// LVXImmediateExtensions.inc.  It was a literal 72 here, for 18 syllables --
+// they carry, LVX_MAX_BUNDLE_WORDS from the generated
+// LVXImmediateExtensions.inc (included above).  It was a literal 72 here, for 18 syllables --
 // correct when IMMX's availability was 8 and wrong the moment it became 6.
 static constexpr unsigned BundleSizeLimit = 4 * LVX_MAX_BUNDLE_WORDS;
 
@@ -128,7 +134,7 @@ static constexpr unsigned BundleSizeLimit = 4 * LVX_MAX_BUNDLE_WORDS;
 // TINY binds first on that route (the assembler says "too many ALU
 // instructions in bundle", not anything about IMMX). What gets past TINY is
 // BCU2_X: one extension, no slot, availability 2. So the reachable ceiling is
-// 10 against an availability of 8, and the check has to be here.
+// 10 extensions, above the availability, and the check has to be here.
 //
 // An instruction of n syllables carries n-1 extensions, an identity lvx-mds's
 // BE/LLVM checks on every opcode when it generates LVXSchedule.td.
