@@ -10,6 +10,7 @@
 // RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-unroll{factor=2 remainder=guard coalesce=0}))' | FileCheck %s --check-prefix=GUARD
 // RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-unroll{factor=2 remainder=guard coalesce=0},lvx-modulo-schedule{engine=dsp},lvx-pipeline))' | FileCheck %s --check-prefix=GPIPE
 // RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-unroll{factor=2 remainder=guard coalesce=0}))' -o /dev/null 2>&1 | FileCheck %s --check-prefix=REMARK
+// RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-unroll{factor=2},lvx-modulo-schedule{engine=dsp},lvx-pipeline))' | FileCheck %s --check-prefix=CPIPE
 
 // AUTO-LABEL: lvx_func.func @saxpy
 // AUTO: %[[STEP:.*]] = lvx.li 2 : i64
@@ -321,6 +322,19 @@ lvx_func.func @saxpy_n_flags(%x: !lvx.reg<r0>, %y: !lvx.reg<r1>, %a: !lvx.reg<r2
 // LOOP: lvx.masked_store {{.*}}lvx.tail_mask
 // LOOP-NOT: {{lvx.guarded|lvx.unroll_remainder}}
 // LOOP: lvx_func.return
+//
+// Coalesced, copies k and k + 1 are one 256-bit access under the union of
+// their masks, `taild.v8` on copy k's operands, widened as theirs were; the
+// kernel then issues them as plain `lo`/`so`, as the remainder form's
+// unmasked copies are.
+// CPIPE-LABEL: lvx_func.func @vaxpy_tail
+// CPIPE: lvx.taild v8
+// CPIPE: lvx_scf.for {{.*}} iter_args(
+// CPIPE-NOT: {{taild|masked_|lvx.lq |lvx.sq }}
+// CPIPE: lvx.so
+// CPIPE-NOT: {{taild|masked_|lvx.lq |lvx.sq }}
+// CPIPE: } {lvx.kernel_period
+// CPIPE: lvx.masked_store {{.*}} : (!lvx.quad
 //
 // Where a copy past the count could raise a flag -- the scale is an
 // argument, and 0 * inf is invalid -- the unrolled loop runs full iterations

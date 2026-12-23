@@ -773,6 +773,12 @@ void PipelineBuilder::emitStraight(OpBuilder &b, const Slot &s) {
   if (s.op == loopback())
     return;
   Operation *op = ops[s.op];
+  // A chain link a reader already recomputed for this iteration: the
+  // scheduler dates links freely (ModuloProblem charges them nothing and
+  // orders no access after them), so a reader may come first.
+  if (maskChain.contains(op) && op->getNumResults() &&
+      produced.count({op->getResult(0), s.iter}))
+    return;
   Value plainMask;
   if (unmasked.contains(op)) {
     Read rd = readOf(maskOf(op));

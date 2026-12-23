@@ -20,6 +20,14 @@
 // "May" is the object tags (`accessesDisjoint`) and, with address analysis,
 // the affine forms within one execution of the block.
 //
+// Masks. Two masked accesses merge only as copies of one loop under its own
+// tail mask (`kTailMaskAttr`, -lvx-unroll's rounded-up copies), whose masks
+// are that tail's at consecutive offsets: `taild.vL` from x and from x + L.
+// Their union is one `taild.v2L` from x -- lane i set iff x + i < ub, of
+// which lanes L..2L-1 are the second copy's -- widened to bytes as the
+// halves were. Any other mask stays unmerged: two masks from data compose by
+// a shift and an OR, which costs what the merge saves.
+//
 // Placement. The allocator places a tuple and its lanes by unification, not
 // by testing interference (RegisterAllocation.cpp, `buildAllocItems`), and a
 // value placed at two offsets is a hard error. A merged load's halves become
@@ -344,13 +352,376 @@ static unsigned coalesceRung(Block &block, const Rung &r,
   return merged;
 }
 
+//===----------------------------------------------------------------------===//
+// Tail-masked pairs.
+//===----------------------------------------------------------------------===//
+
+namespace {
+/// A tail-tagged access's mask: its `taild`, and the `extb*d` widening it to
+/// bytes (null for byte lanes).
+struct TailMask {
+  TaildOp tail;
+  Operation *ext = nullptr;
+  int64_t laneBytes = 1;
+};
+} // namespace
+
+static Value maskOperand(Operation *op) {
+  if (auto ml = dyn_cast<MaskedLoadOp>(op))
+    return ml.getMask();
+  return cast<MaskedStoreOp>(op).getMask();
+}
+
+static std::optional<TailMask> tailMaskOf(Operation *op) {
+  if (!op->hasAttr(kTailMaskAttr))
+    return std::nullopt;
+  Value m = maskOperand(op);
+  TailMask t;
+  if (Operation *def = m.getDefiningOp()) {
+    if (isa<Extb2dOp>(def))
+      t.laneBytes = 2;
+    else if (isa<Extb4dOp>(def))
+      t.laneBytes = 4;
+    else if (isa<Extb8dOp>(def))
+      t.laneBytes = 8;
+    if (t.laneBytes != 1) {
+      t.ext = def;
+      m = def->getOperand(0);
+    }
+  }
+  t.tail = m.getDefiningOp<TaildOp>();
+  if (!t.tail)
+    return std::nullopt;
+  return t;
+}
+
+static std::optional<int64_t> constantValue(Value v) {
+  if (auto li = v.getDefiningOp<LiOp>())
+    if (auto i = dyn_cast<IntegerAttr>(li.getValue()))
+      return i.getInt();
+  return std::nullopt;
+}
+
+/// `b - a` when both are one value plus constants (`addd_i`), else nothing.
+static std::optional<int64_t> distance(Value a, Value b) {
+  auto split = [](Value v) -> std::pair<Value, int64_t> {
+    if (auto add = v.getDefiningOp<AdddImmOp>())
+      if (auto c = dyn_cast<IntegerAttr>(add.getSigned10()))
+        return {add.getOperand(), c.getInt()};
+    return {v, 0};
+  };
+  auto [ba, ca] = split(a);
+  auto [bb, cb] = split(b);
+  if (ba == bb)
+    return cb - ca;
+  return std::nullopt;
+}
+
+static bool sameValue(Value a, Value b) {
+  if (a == b)
+    return true;
+  std::optional<int64_t> x = constantValue(a), y = constantValue(b);
+  return x && y && *x == *y;
+}
+
+/// Whether `high`'s mask is `low`'s `lanes` lanes on: the tail mask of the
+/// next copy. Both shapes `isLoopTailMask` accepts: `taild(x, ub)`, and
+/// `taild(0, max(ub - x, 0))`.
+static bool consecutive(TaildOp low, TaildOp high, int64_t lanes) {
+  if (low.getLanecount() != high.getLanecount())
+    return false;
+  std::optional<int64_t> zl = constantValue(low.getLhs()),
+                         zh = constantValue(high.getLhs());
+  if (zl && zh && *zl == 0 && *zh == 0) {
+    auto cl = low.getRhs().getDefiningOp<MaxdImmOp>();
+    auto ch = high.getRhs().getDefiningOp<MaxdImmOp>();
+    if (!cl || !ch)
+      return false;
+    auto fl = dyn_cast_or_null<IntegerAttr>(cl.getSigned10());
+    auto fh = dyn_cast_or_null<IntegerAttr>(ch.getSigned10());
+    auto sl = cl.getOperand().getDefiningOp<SbfdOp>();
+    auto sh = ch.getOperand().getDefiningOp<SbfdOp>();
+    // `sbfd(x, ub)` is ub - x: sbf subtracts its first source.
+    return fl && fh && fl.getValue().isZero() && fh.getValue().isZero() &&
+           sl && sh && sameValue(sl.getRhs(), sh.getRhs()) &&
+           distance(sl.getLhs(), sh.getLhs()) == lanes;
+  }
+  return sameValue(low.getRhs(), high.getRhs()) &&
+         distance(low.getLhs(), high.getLhs()) == lanes;
+}
+
+/// The two copies' masks as one, at `b`: `taild` at twice the lane count on
+/// `low`'s operands, widened as `low`'s was. Nothing when the lane count
+/// cannot double, or the halves are not consecutive tail masks covering
+/// `half` bytes each.
+static Value unionMask(OpBuilder &b, Operation *lowAccess,
+                       Operation *highAccess, int64_t half) {
+  std::optional<TailMask> l = tailMaskOf(lowAccess), h = tailMaskOf(highAccess);
+  if (!l || !h || l->laneBytes != h->laneBytes ||
+      (l->ext == nullptr) != (h->ext == nullptr) ||
+      (l->ext && l->ext->getName() != h->ext->getName()))
+    return Value();
+  auto count = static_cast<uint64_t>(l->tail.getLanecount());
+  int64_t lanes = int64_t(1) << count;
+  if (lanes * l->laneBytes != half || !consecutive(l->tail, h->tail, lanes))
+    return Value();
+  std::optional<Lanecount> twice = symbolizeLanecount(count + 1);
+  if (!twice)
+    return Value();
+  // An earlier merge of the same copies (a load beside its store, or another
+  // stream) may have built this mask already: share it, as CSE would.
+  Operation *at = &*b.getInsertionPoint();
+  auto before = [&](Operation *op) {
+    return op->getBlock() == at->getBlock() && op->isBeforeInBlock(at);
+  };
+  for (Operation *user : l->tail.getLhs().getUsers()) {
+    auto t = dyn_cast<TaildOp>(user);
+    if (!t || t.getLanecount() != *twice || t.getLhs() != l->tail.getLhs() ||
+        t.getRhs() != l->tail.getRhs() || !before(t))
+      continue;
+    if (!l->ext)
+      return t.getResult();
+    for (Operation *e : t.getResult().getUsers())
+      if (e->getName() == l->ext->getName() && before(e))
+        return e->getResult(0);
+  }
+  Location loc = lowAccess->getLoc();
+  Value mask = b.create<TaildOp>(loc, l->tail.getType(), *twice,
+                                 l->tail.getLhs(), l->tail.getRhs());
+  if (l->ext) {
+    OperationState state(loc, l->ext->getName());
+    state.addOperands(mask);
+    state.addTypes(l->ext->getResultTypes());
+    mask = b.create(state)->getResult(0);
+  }
+  return mask;
+}
+
+static void eraseIfDead(Value v, Block &block);
+
+/// Undoes a tail-masked merge: two 128-bit accesses under the halves of the
+/// union mask. The low half's is the first copy's own, `taild` at half the
+/// lanes; the high half's is the union's byte enables shifted down by the
+/// low half's sixteen bytes, which is the second copy's exactly, with no
+/// assumption on the bits an access past sixteen bytes ignores.
+static bool splitMasked(Operation *wide) {
+  std::optional<TailMask> t = tailMaskOf(wide);
+  std::optional<int64_t> d = offsetOf(wide);
+  if (!t || !d || t->tail.getLanecount() == Lanecount::v1)
+    return false;
+  MLIRContext *ctx = wide->getContext();
+  Type pair = PairType::get(ctx, std::nullopt);
+  Location loc = wide->getLoc();
+  OpBuilder b(wide);
+  auto half = static_cast<uint64_t>(t->tail.getLanecount()) - 1;
+  Value low = b.create<TaildOp>(loc, t->tail.getType(),
+                                *symbolizeLanecount(half), t->tail.getLhs(),
+                                t->tail.getRhs());
+  if (t->ext) {
+    OperationState state(loc, t->ext->getName());
+    state.addOperands(low);
+    state.addTypes(t->ext->getResultTypes());
+    low = b.create(state)->getResult(0);
+  }
+  Value wideMask = maskOperand(wide);
+  Value high = b.create<SrldImmOp>(loc, wideMask.getType(), wideMask,
+                                   b.getI64IntegerAttr(16));
+  Value masks[2] = {low, high};
+  NamedAttrList attrs(wide->getDiscardableAttrDictionary());
+  attrs.erase(kCoalescedAttr);
+  DictionaryAttr narrowAttrs = attrs.getDictionary(ctx);
+  if (auto ml = dyn_cast<MaskedLoadOp>(wide)) {
+    SmallVector<LaneOp> lanes;
+    for (Operation *user : ml.getResult().getUsers()) {
+      auto lane = dyn_cast<LaneOp>(user);
+      if (!lane || (lane.getIndex() != 0 && lane.getIndex() != 2) ||
+          widthOf(lane.getType()) != 2)
+        return false;
+      lanes.push_back(lane);
+    }
+    Value halves[2];
+    for (unsigned k = 0; k != 2; ++k) {
+      auto n = b.create<MaskedLoadOp>(
+          loc, pair, masks[k], ml.getBase(),
+          b.getI64IntegerAttr(*d + 16 * k), ml.getVariantAttr(),
+          IntegerAttr());
+      n->setDiscardableAttrs(narrowAttrs);
+      halves[k] = n.getResult();
+    }
+    for (LaneOp lane : lanes) {
+      lane.getResult().replaceAllUsesWith(halves[lane.getIndex() ? 1 : 0]);
+      lane.erase();
+    }
+  } else {
+    auto ms = cast<MaskedStoreOp>(wide);
+    auto concat = ms.getValue().getDefiningOp<ConcatOp>();
+    if (!concat || concat.getParts().size() != 2)
+      return false;
+    for (unsigned k = 0; k != 2; ++k) {
+      auto n = b.create<MaskedStoreOp>(loc, concat.getParts()[k], masks[k],
+                                       ms.getBase(),
+                                       b.getI64IntegerAttr(*d + 16 * k),
+                                       IntegerAttr());
+      n->setDiscardableAttrs(narrowAttrs);
+    }
+    wide->erase();
+    if (concat->use_empty())
+      concat.erase();
+    eraseIfDead(wideMask, *b.getInsertionBlock());
+    return true;
+  }
+  wide->erase();
+  eraseIfDead(wideMask, *b.getInsertionBlock());
+  return true;
+}
+
+/// Erases `v`'s definition, and what only it read, as far as they are dead in
+/// `block`: a merged copy's own mask chain.
+static void eraseIfDead(Value v, Block &block) {
+  Operation *def = v.getDefiningOp();
+  if (!def || def->getBlock() != &block || !isOpTriviallyDead(def))
+    return;
+  SmallVector<Value> operands(def->getOperands());
+  def->erase();
+  for (Value o : operands)
+    eraseIfDead(o, block);
+}
+
+/// Whether every operand of `op` is defined before `at` in `block`.
+static bool operandsBefore(Operation *op, Operation *at, Block &block) {
+  return llvm::all_of(op->getOperands(), [&](Value v) {
+    Operation *def = v.getDefiningOp();
+    return !def || def->getBlock() != &block || def->isBeforeInBlock(at);
+  });
+}
+
+/// Tail-masked 128-bit accesses of one kind (`masked_load` or
+/// `masked_store`) in `block`, pairs only.
+static SmallVector<Operation *> tailMaskedPairs(Block &block, bool loads) {
+  SmallVector<Operation *> out;
+  for (Operation &op : block) {
+    if (!op.hasAttr(kTailMaskAttr))
+      continue;
+    if (auto ml = dyn_cast<MaskedLoadOp>(op); ml && loads &&
+                                              widthOf(ml.getType()) == 2)
+      out.push_back(&op);
+    if (auto ms = dyn_cast<MaskedStoreOp>(op); ms && !loads &&
+                                               widthOf(ms.getValue().getType()) == 2)
+      out.push_back(&op);
+  }
+  return out;
+}
+
+static bool mergeOneMaskedLoadPair(Block &block, bool addressAnalysis) {
+  MLIRContext *ctx = block.getParentOp()->getContext();
+  SmallVector<Operation *> loads = tailMaskedPairs(block, /*loads=*/true);
+  for (Operation *a : loads) {
+    Operation *b = partnerOf(a, loads, 16);
+    if (!b)
+      continue;
+    Pair p = orderPair(a, b);
+    if (hasOwnPlacement(p.low->getResult(0)) ||
+        hasOwnPlacement(p.high->getResult(0)))
+      continue;
+    if (mayInterfereBetween(p.first, p.second, p.second, /*writesOnly=*/true,
+                            addressAnalysis))
+      continue;
+    std::optional<TailMask> lm = tailMaskOf(p.low);
+    if (!lm || !operandsBefore(lm->tail, p.first, block))
+      continue;
+    OpBuilder builder(p.first);
+    Value mask = unionMask(builder, p.low, p.high, 16);
+    if (!mask)
+      continue;
+    Location loc = p.first->getLoc();
+    auto low = cast<MaskedLoadOp>(p.low);
+    auto wide = builder.create<MaskedLoadOp>(
+        loc, QuadType::get(ctx, std::nullopt), mask, low.getBase(),
+        low.getOffsetAttr(), low.getVariantAttr(), IntegerAttr());
+    wide->setDiscardableAttrs(p.low->getDiscardableAttrDictionary());
+    wide->setAttr(kCoalescedAttr, builder.getUnitAttr());
+    Value halves[2];
+    for (unsigned k = 0; k != 2; ++k)
+      halves[k] = builder.create<LaneOp>(loc, PairType::get(ctx, std::nullopt),
+                                         wide.getResult(), uint64_t(2 * k));
+    LLVM_DEBUG(llvm::dbgs() << "lvx-coalesce: masked_load "
+                            << *offsetOf(p.low) << ", " << *offsetOf(p.high)
+                            << " -> lo under taild of twice the lanes\n");
+    Value masks[2] = {maskOperand(p.low), maskOperand(p.high)};
+    p.low->getResult(0).replaceAllUsesWith(halves[0]);
+    p.high->getResult(0).replaceAllUsesWith(halves[1]);
+    p.low->erase();
+    p.high->erase();
+    for (Value m : masks)
+      eraseIfDead(m, block);
+    return true;
+  }
+  return false;
+}
+
+static bool mergeOneMaskedStorePair(Block &block, bool addressAnalysis) {
+  MLIRContext *ctx = block.getParentOp()->getContext();
+  SmallVector<Operation *> stores = tailMaskedPairs(block, /*loads=*/false);
+  for (Operation *a : stores) {
+    Operation *b = partnerOf(a, stores, 16);
+    if (!b)
+      continue;
+    Pair p = orderPair(a, b);
+    Value lowValue = p.low->getOperand(0), highValue = p.high->getOperand(0);
+    if (!placeableAsHalves(lowValue, highValue, 2))
+      continue;
+    if (mayInterfereBetween(p.first, p.second, p.first, /*writesOnly=*/false,
+                            addressAnalysis))
+      continue;
+    auto definedBefore = [&](Value v) {
+      Operation *def = v.getDefiningOp();
+      return !def || def->getBlock() != &block ||
+             def->isBeforeInBlock(p.second);
+    };
+    if (!definedBefore(lowValue) || !definedBefore(highValue))
+      continue;
+    std::optional<TailMask> lm = tailMaskOf(p.low);
+    if (!lm || !operandsBefore(lm->tail, p.second, block))
+      continue;
+    OpBuilder builder(p.second);
+    Value mask = unionMask(builder, p.low, p.high, 16);
+    if (!mask)
+      continue;
+    Location loc = p.second->getLoc();
+    Value wide = builder.create<ConcatOp>(loc, QuadType::get(ctx, std::nullopt),
+                                          ValueRange{lowValue, highValue});
+    auto low = cast<MaskedStoreOp>(p.low);
+    auto store = builder.create<MaskedStoreOp>(loc, wide, mask, low.getBase(),
+                                               low.getOffsetAttr(),
+                                               IntegerAttr());
+    store->setDiscardableAttrs(p.low->getDiscardableAttrDictionary());
+    store->setAttr(kCoalescedAttr, builder.getUnitAttr());
+    LLVM_DEBUG(llvm::dbgs() << "lvx-coalesce: masked_store "
+                            << *offsetOf(p.low) << ", " << *offsetOf(p.high)
+                            << " -> so under taild of twice the lanes\n");
+    Value masks[2] = {maskOperand(p.low), maskOperand(p.high)};
+    p.low->erase();
+    p.high->erase();
+    for (Value m : masks)
+      eraseIfDead(m, block);
+    return true;
+  }
+  return false;
+}
+
 unsigned mlir::lvx::coalesceAccesses(Block &block, bool addressAnalysis,
                                      unsigned widest) {
   MLIRContext *ctx = block.getParentOp()->getContext();
   // 64-bit first, so that four `ld` become two `lq` and then one `lo`.
   unsigned merged = coalesceRung(block, rung64(ctx), addressAnalysis);
-  if (widest >= 256)
+  if (widest >= 256) {
     merged += coalesceRung(block, rung128(ctx), addressAnalysis);
+    // Tail-masked copies, loads first for the same reason as above.
+    while (mergeOneMaskedLoadPair(block, addressAnalysis))
+      ++merged;
+    while (mergeOneMaskedStorePair(block, addressAnalysis))
+      ++merged;
+  }
   return merged;
 }
 
@@ -389,7 +760,11 @@ static Operation *createNarrow(OpBuilder &b, Operation *wide, StringRef name,
   return op;
 }
 
+static bool splitMasked(Operation *wide);
+
 static bool splitOne(Operation *wide) {
+  if (isa<MaskedLoadOp, MaskedStoreOp>(wide))
+    return splitMasked(wide);
   auto narrow = narrowOf(wide);
   std::optional<int64_t> d = offsetOf(wide);
   if (!narrow || !d)

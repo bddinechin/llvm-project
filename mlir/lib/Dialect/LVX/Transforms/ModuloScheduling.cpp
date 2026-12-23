@@ -75,16 +75,74 @@ bool mlir::lvx::isInnermostLoop(lvx_scf::ForOp loop) {
 /// What `op` reserves at issue, charged as `-lvx-schedule` charges it: the
 /// generated reservation of the instruction it prints, in the format the
 /// bundler will choose, and one BCU syllable for a prefix.
-static ResourceVector demandOf(Operation *op) {
+static ResourceVector demandOf(Operation *op, bool prefix = true) {
   ResourceVector d{};
   if (std::optional<StringRef> m = lvxPrintedMnemonic(op))
     if (const Reservation *r = reservationOf(*m, formatOf(op)))
       for (unsigned u = 0; u != r->numUses; ++u)
         d[static_cast<unsigned>(r->uses[u].resource)] +=
             r->uses[u].count * lvxPrintedCount(op);
-  if (needsBcuPrefix(op))
+  if (prefix && needsBcuPrefix(op))
     d[static_cast<unsigned>(Resource::bcu)] += 1;
   return d;
+}
+
+/// The mask operand of a tail-tagged access (`kTailMaskAttr`), else null.
+static Value tailMaskOperand(Operation *op) {
+  if (!op->hasAttr(kTailMaskAttr))
+    return Value();
+  if (auto ml = dyn_cast<MaskedLoadOp>(op))
+    return ml.getMask();
+  if (auto ms = dyn_cast<MaskedStoreOp>(op))
+    return ms.getMask();
+  return Value();
+}
+
+/// The tail-tagged accesses' private mask chains: pure operations of `body`
+/// read only by one another or as such an access's mask, and reading nothing
+/// of the body outside the chain. -lvx-pipeline's kernel issues those
+/// accesses unmasked -- a tag is placed only on a run-time count's
+/// rounded-up copies, whose kernel never holds the last trip -- so it
+/// computes none of these, and a straight-line section that needs one
+/// recomputes it for its iteration (Pipeline.cpp's `maskChain`, the same
+/// set).
+static SmallPtrSet<Operation *, 8> tailMaskChains(Block &body) {
+  SmallPtrSet<Operation *, 8> chain;
+  SmallVector<Operation *> work;
+  for (Operation &op : body)
+    if (Value m = tailMaskOperand(&op))
+      if (Operation *def = m.getDefiningOp(); def && def->getBlock() == &body)
+        work.push_back(def);
+  while (!work.empty()) {
+    Operation *op = work.pop_back_val();
+    if (!isMemoryEffectFree(op) || op->getNumRegions() ||
+        !chain.insert(op).second)
+      continue;
+    for (Value v : op->getOperands())
+      if (Operation *def = v.getDefiningOp(); def && def->getBlock() == &body)
+        work.push_back(def);
+  }
+  for (bool changed = true; changed;) {
+    changed = false;
+    for (Operation *op : llvm::to_vector(chain)) {
+      bool ok = llvm::all_of(op->getOperands(), [&](Value v) {
+        Operation *def = v.getDefiningOp();
+        if (!def)
+          return !isa<BlockArgument>(v) ||
+                 cast<BlockArgument>(v).getOwner() != &body ||
+                 cast<BlockArgument>(v).getArgNumber() == 0;
+        return def->getBlock() != &body || chain.contains(def);
+      });
+      for (OpOperand &use : op->getUses())
+        ok &= chain.contains(use.getOwner()) ||
+              tailMaskOperand(use.getOwner()) == use.get();
+      if (!ok) {
+        chain.erase(op);
+        changed = true;
+      }
+    }
+  }
+  return chain;
 }
 
 FailureOr<ModuloProblem> ModuloProblem::build(lvx_scf::ForOp loop,
@@ -101,6 +159,13 @@ FailureOr<ModuloProblem> ModuloProblem::build(lvx_scf::ForOp loop,
                  ModuloArcKind kind, int64_t read = 1) {
     p.arcs.push_back({src, dst, theta, omega, kind, read});
   };
+  // The kernel's shape, not the body's: a tail-tagged access is charged as
+  // the plain access the kernel issues, and its mask chain not at all.
+  // Counted as the body stands, the chains cost a rounded-up loop a whole
+  // period on tsaxpy (ResMII 3 for 2), and their latency stretched each
+  // access's iteration into more stages and the kernel unroll to 8, which
+  // then did not allocate.
+  SmallPtrSet<Operation *, 8> chain = tailMaskChains(*loop.getBody());
 
   // Flow dependences. A value arriving through an `iter_arg` is produced by
   // the previous iteration's yield operand, hence an arc of distance one --
@@ -126,6 +191,9 @@ FailureOr<ModuloProblem> ModuloProblem::build(lvx_scf::ForOp loop,
         resultIdx = cast<OpResult>(operand).getResultNumber();
       }
       if (!def || !index.count(def))
+        return;
+      // A chain link feeds only what the kernel does not compute.
+      if (chain.contains(def))
         return;
       bool condition = isa<GuardedOp>(reader);
       int64_t read = condition ? 1 : readCycleOf(reader, k);
@@ -277,7 +345,9 @@ FailureOr<ModuloProblem> ModuloProblem::build(lvx_scf::ForOp loop,
   // What each node reserves, and how wide the value it defines is.
   SmallVector<unsigned> demandTotal(kNumResources, 0);
   for (Operation *op : p.ops)
-    p.demand.push_back(demandOf(op));
+    p.demand.push_back(chain.contains(op)
+                           ? ResourceVector{}
+                           : demandOf(op, /*prefix=*/!tailMaskOperand(op)));
   if (p.induction) {
     ResourceVector d{};
     if (const Reservation *r = reservationOf("addd", std::nullopt))
