@@ -287,7 +287,7 @@ class PipelineBuilder {
 public:
   PipelineBuilder(lvx_scf::ForOp loop, ArrayRef<int64_t> dates, int64_t ii,
                   std::optional<Bounds> bounds, int64_t step, bool keepDates,
-                  bool unmaskTail)
+                  bool unmaskTail, bool relax)
       : loop(loop), dates(dates), ii(ii), bounds(bounds), step(step),
         keepDates(keepDates), unmaskTail(unmaskTail),
         yield(cast<lvx_scf::YieldOp>(loop.getBody()->getTerminator())) {
@@ -295,6 +295,13 @@ public:
       index[&op] = ops.size();
       ops.push_back(&op);
     }
+    // The chains the scheduler orders nothing after (ModuloProblem::build):
+    // their links may be dated after a reader, so they are recomputed where
+    // read rather than carried.
+    remat = tailMaskChains(*loop.getBody());
+    if (relax)
+      for (Operation *op : relaxableAddressChains(loop))
+        remat.insert(op);
     for (int64_t d : dates)
       maxDate = std::max(maxDate, d);
     numStages = maxDate / ii + 1;
@@ -400,6 +407,14 @@ private:
   /// nor -- its accesses unmasked -- computes them, and a straight-line
   /// section needing one recomputes it for its iteration.
   SmallPtrSet<Operation *, 8> maskChain;
+  /// The chains recomputed wherever they are read, in the kernel too: the
+  /// tail-tagged accesses' masks and, under inductive relaxation, the
+  /// addresses of the induction. The scheduler dates them freely, so a link
+  /// may come after its reader.
+  SmallPtrSet<Operation *, 8> remat;
+  bool isRemat(Operation *op) const {
+    return op && (maskChain.contains(op) || remat.contains(op));
+  }
 
   /// (value, section iteration) -> the instance's result, in straight-line
   /// code and for what the kernel loop leaves behind.
@@ -460,7 +475,7 @@ LogicalResult PipelineBuilder::computeUnroll() {
 
   unsigned need = 1;
   for (auto [d, op] : llvm::enumerate(ops))
-    for (Value root : op->getResults()) {
+    for (Value root : remat.contains(op) ? ValueRange() : op->getResults()) {
       SmallVector<Slot> reads;
       SmallPtrSet<Value, 4> visited;
       std::function<void(Value, int64_t)> reach = [&](Value v, int64_t base) {
@@ -515,6 +530,8 @@ LogicalResult PipelineBuilder::plan() {
       Read rd = readOf(operand);
       if (rd.kind != Read::Body)
         continue;
+      if (isRemat(rd.value.getDefiningOp()))
+        continue; // recomputed where read
       unsigned d = index.lookup(rd.value.getDefiningOp());
       if (!(slot(d, 0) < slot(r, rd.distance)))
         return loop.emitError("the schedule is not one: an operation issues "
@@ -679,7 +696,7 @@ LogicalResult PipelineBuilder::plan() {
       if (s.op == loopback())
         continue;
       // A mask-chain link is recomputed where it is needed, never carried.
-      bool link = maskChain.contains(ops[s.op]);
+      bool link = isRemat(ops[s.op]);
       for (Value v : ops[s.op]->getResults()) {
         bool live = yielded.contains(v) && s.iter == iterIteration;
         // A tail mask read after the window only as the mask of an access
@@ -741,7 +758,7 @@ Value PipelineBuilder::straight(OpBuilder &b, Value operand, int64_t iter) {
     // A mask-chain link of an iteration the kernel ran is not carried out of
     // it: recompute that instance here, from its iteration's induction value.
     Operation *def = rd.value.getDefiningOp();
-    if (def && maskChain.contains(def) && !produced.count({rd.value, from})) {
+    if (isRemat(def) && !produced.count({rd.value, from})) {
       unsigned i = index.lookup(def);
       emitStraight(b, slot(i, from));
     }
@@ -780,7 +797,7 @@ void PipelineBuilder::emitStraight(OpBuilder &b, const Slot &s) {
   // A chain link a reader already recomputed for this iteration: the
   // scheduler dates links freely (ModuloProblem charges them nothing and
   // orders no access after them), so a reader may come first.
-  if (maskChain.contains(op) && op->getNumResults() &&
+  if (isRemat(op) && op->getNumResults() &&
       produced.count({op->getResult(0), s.iter}))
     return;
   Value plainMask;
@@ -914,12 +931,37 @@ FailureOr<lvx_scf::ForOp> PipelineBuilder::buildKernel(OpBuilder &b,
     }
   }
 
+  // A chain link of window iteration `it`, cloned where its first reader
+  // needs it, from that iteration's induction value; dateKernel dates it.
+  DenseMap<std::pair<Value, int64_t>, Value> recomputed;
+  std::function<Value(Value, int64_t)> recompute = [&](Value v,
+                                                      int64_t it) -> Value {
+    if (Value r = recomputed.lookup({v, it}))
+      return r;
+    Operation *def = v.getDefiningOp();
+    IRMapping m;
+    for (Value o : readsOf(def)) {
+      Read r = readOf(o);
+      if (r.kind == Read::External)
+        m.map(o, r.value);
+      else if (r.kind == Read::Induction)
+        m.map(o, iv(it));
+      else
+        m.map(o, recompute(r.value, it - r.distance));
+    }
+    Operation *c = b.clone(*def, m);
+    for (auto [orig, res] : llvm::zip(def->getResults(), c->getResults()))
+      recomputed[{orig, it}] = res;
+    return recomputed.lookup({v, it});
+  };
+
   for (const Slot &s : window) {
     if (s.op == loopback())
       continue;
     Operation *op = ops[s.op];
-    // A mask-chain link feeds only masks the kernel does not read.
-    if (maskChain.contains(op))
+    // A chain link is recomputed at its reader (below); a mask-chain link
+    // may feed only masks the kernel does not read.
+    if (isRemat(op))
       continue;
     // An unmasked access does not read its mask, which need not be held.
     Value plainMask = unmasked.contains(op) ? maskOf(op) : Value();
@@ -937,6 +979,10 @@ FailureOr<lvx_scf::ForOp> PipelineBuilder::buildKernel(OpBuilder &b,
         continue;
       }
       int64_t from = s.iter - rd.distance;
+      if (isRemat(rd.value.getDefiningOp())) {
+        map.map(operand, recompute(rd.value, from));
+        continue;
+      }
       unsigned d = index.lookup(rd.value.getDefiningOp());
       Value v = dateOf(d, from) >= kernelFirst
                     ? fresh.lookup({rd.value, from})
@@ -1753,7 +1799,7 @@ static LogicalResult buildPipeline(lvx_scf::ForOp loop,
                           "step: the trip count is a shift");
   SmallVector<int64_t> dates = alignViewDates(loop, scheduled);
   PipelineBuilder builder(loop, dates, ii, boundsOf(loop), *step, keepDates,
-                          unmaskTail);
+                          unmaskTail, relax);
   if (builder.getNumStages() <= 1)
     return success(); // nothing in flight across the back edge
   if (failed(builder.plan()))

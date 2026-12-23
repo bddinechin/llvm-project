@@ -3,50 +3,51 @@
 // installed: what it checks is the framework's half -- the model written, the
 // answer read, verified and accepted or refused -- not a solver's.
 //
-// RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-modulo-schedule{engine=dsp annotate-period=true}))' | FileCheck %s --check-prefix=DSP
+// RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-modulo-schedule{engine=dsp annotate-period=true inductive-relaxation=false}))' | FileCheck %s --check-prefix=DSP
+// RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-modulo-schedule{engine=dsp annotate-period=true}))' | FileCheck %s --check-prefix=RELAX
 //
 // No solver configured: every II refused, and DSP's schedule taken.
-// RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-modulo-schedule{engine=rcms}))' 2>&1 | FileCheck %s --check-prefix=NONE
+// RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-modulo-schedule{engine=rcms inductive-relaxation=false}))' 2>&1 | FileCheck %s --check-prefix=NONE
 //
 // A solver that proves every II infeasible, with and without the fallback;
 // the models are kept, and the first is the formulation checked below.
 // RUN: rm -rf %t.dir && mkdir -p %t.dir
 // RUN: printf '#!/bin/sh\necho "STATUS INFEASIBLE" > "$2"\n' > %t.infeasible && chmod +x %t.infeasible
-// RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-modulo-schedule{engine=rcms fallback=false rcms-solver=%t.infeasible rcms-dir=%t.dir rcms-deps=aggregated}))' 2>&1 | FileCheck %s --check-prefix=INFEASIBLE
+// RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-modulo-schedule{engine=rcms fallback=false rcms-solver=%t.infeasible rcms-dir=%t.dir rcms-deps=aggregated inductive-relaxation=false}))' 2>&1 | FileCheck %s --check-prefix=INFEASIBLE
 // RUN: FileCheck %s --check-prefix=MODEL < %t.dir/sum.0.ii1.lp
 // RUN: ls %t.dir | FileCheck %s --check-prefix=KEPT
 // The same model disaggregated, the default: lvx-gcc's text, row for row.
 // RUN: rm -rf %t.ddir && mkdir -p %t.ddir
-// RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-modulo-schedule{engine=rcms fallback=false rcms-solver=%t.infeasible rcms-dir=%t.ddir}))' -o /dev/null 2>&1
+// RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-modulo-schedule{engine=rcms fallback=false rcms-solver=%t.infeasible rcms-dir=%t.ddir inductive-relaxation=false}))' -o /dev/null 2>&1
 // RUN: FileCheck %s --check-prefix=DISAGG < %t.ddir/sum.0.ii1.lp
 // MMRP then MCRL, aggregated dependences: the killers are time-indexed for
 // the pressure rows, the summed value -- read after the loop -- has an exit
 // arc from every node, and R is weighted above any MCRL.
 // RUN: rm -rf %t.pdir && mkdir -p %t.pdir
-// RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-modulo-schedule{engine=rcms fallback=false rcms-solver=%t.infeasible rcms-dir=%t.pdir rcms-objective=4 rcms-deps=aggregated}))' -o /dev/null 2>&1
+// RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-modulo-schedule{engine=rcms fallback=false rcms-solver=%t.infeasible rcms-dir=%t.pdir rcms-objective=4 rcms-deps=aggregated inductive-relaxation=false}))' -o /dev/null 2>&1
 // RUN: FileCheck %s --check-prefix=MMRP < %t.pdir/sum.1.ii2.lp
 // The solver's R must be the dates' pressure under MMRP, and a bound on R
 // holds under any objective.
 // RUN: printf '#!/bin/sh\nprintf "STATUS OPTIMAL\\nx_0_0 1\\nx_1_1 1\\nx_2_16 1\\nx_3_0 1\\nR 99\\n" > "$2"\n' > %t.r99 && chmod +x %t.r99
-// RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-modulo-schedule{engine=rcms fallback=false rcms-solver=%t.r99 rcms-objective=3}))' 2>&1 | FileCheck %s --check-prefix=RMISMATCH
-// RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-modulo-schedule{engine=rcms fallback=false rcms-solver=%t.r99 rcms-max-pressure=1}))' 2>&1 | FileCheck %s --check-prefix=RBOUND
+// RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-modulo-schedule{engine=rcms fallback=false rcms-solver=%t.r99 rcms-objective=3 inductive-relaxation=false}))' 2>&1 | FileCheck %s --check-prefix=RMISMATCH
+// RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-modulo-schedule{engine=rcms fallback=false rcms-solver=%t.r99 rcms-max-pressure=1 inductive-relaxation=false}))' 2>&1 | FileCheck %s --check-prefix=RBOUND
 //
 // A solver that answers UNKNOWN is not a proof: the remark says so.
 // RUN: printf '#!/bin/sh\necho "STATUS UNKNOWN" > "$2"\n' > %t.unknown && chmod +x %t.unknown
-// RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-modulo-schedule{engine=rcms fallback=false rcms-solver=%t.unknown}))' 2>&1 | FileCheck %s --check-prefix=UNKNOWN
+// RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-modulo-schedule{engine=rcms fallback=false rcms-solver=%t.unknown inductive-relaxation=false}))' 2>&1 | FileCheck %s --check-prefix=UNKNOWN
 //
 // A solver that answers with a schedule: accepted, and the dates are its.
 // RUN: printf '#!/bin/sh\nprintf "STATUS OPTIMAL\\nx_0_0 1\\nx_1_1 1\\nx_2_16 1\\nx_3_0 1\\nk_0 1\\n" > "$2"\n' > %t.optimal && chmod +x %t.optimal
-// RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-modulo-schedule{engine=rcms fallback=false rcms-solver=%t.optimal}))' 2>&1 | FileCheck %s --check-prefix=OPTIMAL
+// RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-modulo-schedule{engine=rcms fallback=false rcms-solver=%t.optimal inductive-relaxation=false}))' 2>&1 | FileCheck %s --check-prefix=OPTIMAL
 //
 // A solver whose answer breaks an arc: refused by the framework, never built.
 // RUN: printf '#!/bin/sh\nprintf "STATUS OPTIMAL\\nx_0_0 1\\nx_1_1 1\\nx_2_2 1\\nx_3_0 1\\n" > "$2"\n' > %t.wrong && chmod +x %t.wrong
-// RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-modulo-schedule{engine=rcms fallback=false rcms-solver=%t.wrong}))' 2>&1 | FileCheck %s --check-prefix=WRONG
+// RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-modulo-schedule{engine=rcms fallback=false rcms-solver=%t.wrong inductive-relaxation=false}))' 2>&1 | FileCheck %s --check-prefix=WRONG
 // An answer inside every window that breaks dependence 0 (both dates 1): the
 // check reads the rows as written, so it is named per form.
 // RUN: printf '#!/bin/sh\nprintf "STATUS OPTIMAL\\nx_0_1 1\\nx_1_1 1\\nx_2_16 1\\nx_3_0 1\\n" > "$2"\n' > %t.row && chmod +x %t.row
-// RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-modulo-schedule{engine=rcms fallback=false rcms-solver=%t.row}))' 2>&1 | FileCheck %s --check-prefix=ROWD
-// RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-modulo-schedule{engine=rcms fallback=false rcms-solver=%t.row rcms-deps=aggregated}))' 2>&1 | FileCheck %s --check-prefix=ROWA
+// RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-modulo-schedule{engine=rcms fallback=false rcms-solver=%t.row inductive-relaxation=false}))' 2>&1 | FileCheck %s --check-prefix=ROWD
+// RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-modulo-schedule{engine=rcms fallback=false rcms-solver=%t.row rcms-deps=aggregated inductive-relaxation=false}))' 2>&1 | FileCheck %s --check-prefix=ROWA
 
 // A fifteen-cycle `.u` load feeding an accumulation: RecMII 1 (the add's
 // own recurrence), ResMII 1, so the ladder starts at II = 1.
@@ -56,6 +57,13 @@
 // DSP: lvx.ld {{.*}}lvx.date = 1
 // DSP: lvx.addd {{.*}}lvx.date = 16
 // DSP: lvx.ii = 1 : i64, lvx.period = 1 : i64}
+
+// Relaxed (the default), the address orders nothing: the load issues with
+// its address computation rather than after it, at the same period and no
+// more stages, so the relaxed schedule is the one kept.
+// RELAX-LABEL: lvx_func.func @sum
+// RELAX: lvx.ld {{.*}}lvx.date = 0
+// RELAX: lvx.ii = 1 : i64, lvx.inductive_relaxation, lvx.period = 1 : i64}
 
 // NONE: remark: rcms found no schedule (rcms at II = 9: no solver configured (rcms-solver=)); dsp's is taken
 // NONE: lvx.ii = 1

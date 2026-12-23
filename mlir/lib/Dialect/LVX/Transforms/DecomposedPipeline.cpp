@@ -92,6 +92,7 @@ struct LVXDecomposedPipelinePass
     o.engine = "dsp";
     o.maxRegisters = maxRegisters;
     o.annotatePeriod = annotatePeriod;
+    o.inductiveRelaxation = inductiveRelaxation;
     if (failed(moduloScheduleFunction(getOperation(), o)))
       signalPassFailure();
   }

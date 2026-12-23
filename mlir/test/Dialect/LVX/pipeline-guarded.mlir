@@ -1,6 +1,6 @@
-// RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-modulo-schedule{engine=dsp},lvx-pipeline))' | FileCheck %s
-// RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-modulo-schedule{engine=dsp},lvx-pipeline))' | FileCheck %s --check-prefix=TAGS
-// RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-modulo-schedule{engine=dsp}))' -debug-only=lvx-modulo-schedule 2>&1 >/dev/null | FileCheck %s --check-prefix=ARCS
+// RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-modulo-schedule{engine=dsp inductive-relaxation=false},lvx-pipeline))' | FileCheck %s
+// RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-modulo-schedule{engine=dsp inductive-relaxation=false},lvx-pipeline))' | FileCheck %s --check-prefix=TAGS
+// RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-modulo-schedule{engine=dsp inductive-relaxation=false}))' -debug-only=lvx-modulo-schedule 2>&1 >/dev/null | FileCheck %s --check-prefix=ARCS
 // REQUIRES: asserts
 
 // A guarded instruction in a pipelined loop. `lvx.guarded` passes only its

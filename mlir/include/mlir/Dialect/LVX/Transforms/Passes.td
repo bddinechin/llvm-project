@@ -394,6 +394,10 @@ def LVXDecomposedPipelinePass
   let options = [
     Option<"annotatePeriod", "annotate-period", "bool", /*default=*/"false",
            "Also record the period as `lvx.period` on the loop, for tests">,
+    Option<"inductiveRelaxation", "inductive-relaxation", "bool",
+           /*default=*/"true",
+           "As -lvx-modulo-schedule's: inductive relaxation where it "
+           "schedules no worse">,
     Option<"maxRegisters", "max-registers", "unsigned", /*default=*/"59",
            "The allocatable pool the feasibility test allocates against; "
            "the same knob as -lvx-allocate-registers'">,
@@ -578,9 +582,11 @@ def LVXModuloSchedulePass
            "disaggregated (one per arc and date, LAO's default), as lvx-gcc's "
            "-mlms-rcms-deps">,
     Option<"inductiveRelaxation", "inductive-relaxation", "bool",
-           /*default=*/"false",
-           "Build each pipeline -- the feasibility test's trials and "
-           "-lvx-pipeline's -- with inductive relaxation, as lvx-gcc's "
-           "-mlms-inductive-relaxation">,
+           /*default=*/"true",
+           "Inductive relaxation, as lvx-gcc's -mlms-inductive-relaxation: "
+           "addresses of the induction order no access and hold no register "
+           "in the schedule, and the kernel reads one pointer per address "
+           "stream. Kept for a loop only where its schedule is no longer "
+           "than the plain one">,
   ];
 }

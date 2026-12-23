@@ -41,6 +41,7 @@
 #include "mlir/Dialect/LVXSCF/IR/LVXSCF.h"
 #include "mlir/Support/LLVM.h"
 
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 
 #include <array>
@@ -60,6 +61,22 @@ constexpr llvm::StringLiteral kKeepDatesAttr = "lvx.keep_dates";
 /// On a loop: build its pipeline with inductive relaxation (Pipeline.cpp),
 /// in the feasibility test's trials as in the construction itself.
 constexpr llvm::StringLiteral kRelaxAttr = "lvx.inductive_relaxation";
+
+/// The tail-tagged accesses' private mask chains in `body`: pure operations
+/// read only by one another or as a `kTailMaskAttr` access's mask. The
+/// kernel computes none of them, and straight-line code recomputes one where
+/// it is read, so the scheduler charges them nothing and orders nothing
+/// after them.
+llvm::SmallPtrSet<Operation *, 8> tailMaskChains(Block &body);
+
+/// The address chains inductive relaxation folds into pointers: `addd_i`,
+/// `addd` and `addx<N>d` computing `inv + scale * iv + c` from `loop`'s
+/// induction variable and invariants, read only by one another and as an
+/// access's base. Recomputed wherever read, like `tailMaskChains`. With
+/// `charged`, one link per (inv, scale) stream that stands for its bump.
+llvm::SmallPtrSet<Operation *, 8>
+relaxableAddressChains(lvx_scf::ForOp loop,
+                       SmallVectorImpl<Operation *> *charged = nullptr);
 /// On a kernel op, when its loop kept its dates: the cycle in the kernel the
 /// engine gave it, which `-lvx-schedule` releases it at and places first.
 /// An op the construction or the allocator added has none, and fills what
@@ -282,11 +299,12 @@ constexpr int64_t kMaxPeriodRaise = 8;
 /// upward and accepts the first whose dates satisfy every arc, the modulo
 /// reservation table when the engine honours it, and allocate as well as
 /// the loop. Returns nothing when no II up to `kMaxPeriodRaise` past the
-/// first passes; `why` then names the last refusal.
-std::optional<ModuloSchedule> scheduleLoop(const ModuloProblem &p,
-                                           ModuloEngine &engine,
-                                           unsigned maxRegisters,
-                                           std::string &why);
+/// first passes; `why` then names the last refusal. `lastII`, when given,
+/// stops the ladder there instead.
+std::optional<ModuloSchedule>
+scheduleLoop(const ModuloProblem &p, ModuloEngine &engine,
+             unsigned maxRegisters, std::string &why,
+             std::optional<int64_t> lastII = std::nullopt);
 
 /// Records `s` as the schedule `-lvx-pipeline` consumes: `lvx.date` on each
 /// body operation and `lvx.ii` on the loop, and `lvx.keep_dates` when the
@@ -306,9 +324,12 @@ struct ModuloDriverOptions {
   bool keepDates = true;
   /// Exact memory distances from the addresses (AddressAnalysis.h).
   bool addressAnalysis = true;
-  /// Inductive relaxation in the kernels the feasibility test builds, and
-  /// marked on the loop (kRelaxAttr) for -lvx-pipeline.
-  bool inductiveRelaxation = false;
+  /// Inductive relaxation, where it schedules no slower: a loop is tried
+  /// plain, then relaxed up to the plain period, and keeps the relaxed
+  /// schedule only at no more period and no more stages x period (fill and
+  /// drain) -- marked on the loop (kRelaxAttr) for -lvx-pipeline. A loop
+  /// with no plain schedule is tried relaxed over the whole ladder.
+  bool inductiveRelaxation = true;
   RCMSOptions rcms;
 };
 

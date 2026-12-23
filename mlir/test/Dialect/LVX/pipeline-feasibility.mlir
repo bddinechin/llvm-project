@@ -1,7 +1,8 @@
 // RUN: mlir-opt %s -split-input-file --pass-pipeline='builtin.module(any(lvx-decomposed-pipeline))' | FileCheck %s --check-prefix=POOL59
 // RUN: mlir-opt %s -split-input-file --pass-pipeline='builtin.module(any(lvx-decomposed-pipeline{max-registers=16}))' | FileCheck %s --check-prefix=POOL16
 // RUN: mlir-opt %s -split-input-file --pass-pipeline='builtin.module(any(lvx-decomposed-pipeline{max-registers=12}))' | FileCheck %s --check-prefix=POOL12
-// RUN: mlir-opt %s -split-input-file --pass-pipeline='builtin.module(any(lvx-decomposed-pipeline{max-registers=8}))' 2>&1 | FileCheck %s --check-prefix=POOL8
+// RUN: mlir-opt %s -split-input-file --pass-pipeline='builtin.module(any(lvx-decomposed-pipeline{max-registers=8 inductive-relaxation=false}))' 2>&1 | FileCheck %s --check-prefix=POOL8
+// RUN: mlir-opt %s -split-input-file --pass-pipeline='builtin.module(any(lvx-decomposed-pipeline{max-registers=8}))' 2>&1 | FileCheck %s --check-prefix=RELAX8
 // RUN: mlir-opt %s -split-input-file --pass-pipeline='builtin.module(any(lvx-pipeline{max-registers=16}))' 2>&1 | FileCheck %s --check-prefix=GIVEN16
 // RUN: mlir-opt %s -split-input-file --pass-pipeline='builtin.module(any(lvx-pipeline))' | FileCheck %s --check-prefix=GIVEN59
 
@@ -24,6 +25,13 @@
 // POOL8-NOT: lvx.ii
 // POOL8-NOT: lvx.date
 // POOL8: lvx_func.return
+//
+// Inductive relaxation is what rescues it: the load's address is read
+// through one pointer whatever iteration it belongs to, so it holds no
+// register per sum in flight, and the eight registers suffice at II = 8.
+// RELAX8-NOT: remark: not software-pipelined
+// RELAX8-LABEL: lvx_func.func @sum
+// RELAX8: lvx.ii = 8 : i64, lvx.inductive_relaxation
 lvx_func.func @sum(%base: !lvx.reg<r0>) -> !lvx.reg<r0> {
   %lo = lvx.li 0 : i64 : !lvx.reg
   %hi = lvx.li 64 : i64 : !lvx.reg

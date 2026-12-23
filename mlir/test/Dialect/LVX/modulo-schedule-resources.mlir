@@ -7,19 +7,19 @@
 // the modulo reservation table, and the framework checks that it does: an
 // RCMS answer that does not is refused, as DSP's would be.
 //
-// RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-modulo-schedule{engine=dsp}))' | FileCheck %s --check-prefix=DSP
+// RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-modulo-schedule{engine=dsp inductive-relaxation=false}))' | FileCheck %s --check-prefix=DSP
 // RUN: rm -rf %t.dir && mkdir -p %t.dir
 // RUN: printf '#!/bin/sh\necho "STATUS INFEASIBLE" > "$2"\n' > %t.infeasible && chmod +x %t.infeasible
-// RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-modulo-schedule{engine=rcms rcms-solver=%t.infeasible rcms-dir=%t.dir}))' -o /dev/null 2>&1
+// RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-modulo-schedule{engine=rcms rcms-solver=%t.infeasible rcms-dir=%t.dir inductive-relaxation=false}))' -o /dev/null 2>&1
 // RUN: FileCheck %s --check-prefix=MODEL < %t.dir/wide.0.ii2.lp
 //
 // The schedule GLPK finds for that model (validation/cms/rcms-glpk):
 // RUN: printf '#!/bin/sh\nprintf "STATUS OPTIMAL\\nx_0_0 1\\nx_1_1 1\\nx_2_1 1\\nx_3_2 1\\nx_4_4 1\\nx_5_4 1\\nx_6_5 1\\nx_7_1 1\\n" > "$2"\n' > %t.rcms && chmod +x %t.rcms
-// RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-modulo-schedule{engine=rcms fallback=false rcms-solver=%t.rcms}))' 2>&1 | FileCheck %s --check-prefix=RCMS
+// RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-modulo-schedule{engine=rcms fallback=false rcms-solver=%t.rcms inductive-relaxation=false}))' 2>&1 | FileCheck %s --check-prefix=RCMS
 //
 // DSP's dates, handed back as though a solver had found them:
 // RUN: printf '#!/bin/sh\nprintf "STATUS OPTIMAL\\nx_0_0 1\\nx_1_1 1\\nx_2_1 1\\nx_3_1 1\\nx_4_4 1\\nx_5_4 1\\nx_6_5 1\\nx_7_1 1\\n" > "$2"\n' > %t.dsp && chmod +x %t.dsp
-// RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-modulo-schedule{engine=rcms fallback=false rcms-solver=%t.dsp}))' 2>&1 | FileCheck %s --check-prefix=REFUSED
+// RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-modulo-schedule{engine=rcms fallback=false rcms-solver=%t.dsp inductive-relaxation=false}))' 2>&1 | FileCheck %s --check-prefix=REFUSED
 
 // Through the back end: the kernel keeps RCMS's dates through
 // `-lvx-schedule` (`lvx.keep_dates`, `lvx.kernel_date`), so the hardware loop
@@ -27,8 +27,8 @@
 // induction's two adds in the TINY slots the model left for them. DSP's
 // stages bundle as tightly, but its third load lands where its latency
 // stalls the next trip.
-// RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-modulo-schedule{engine=rcms fallback=false rcms-solver=%t.rcms},lvx-pipeline),any(lvx-allocate-registers),any(lvx-scf-to-cf),any(lvx-schedule),lvx-emit-asm)' -o /dev/null | FileCheck %s --check-prefix=KEPT
-// RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-modulo-schedule{engine=dsp},lvx-pipeline),any(lvx-allocate-registers),any(lvx-scf-to-cf),any(lvx-schedule),lvx-emit-asm)' -o /dev/null | FileCheck %s --check-prefix=STAGED
+// RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-modulo-schedule{engine=rcms fallback=false rcms-solver=%t.rcms inductive-relaxation=false},lvx-pipeline),any(lvx-allocate-registers),any(lvx-scf-to-cf),any(lvx-schedule),lvx-emit-asm)' -o /dev/null | FileCheck %s --check-prefix=KEPT
+// RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-modulo-schedule{engine=dsp inductive-relaxation=false},lvx-pipeline),any(lvx-allocate-registers),any(lvx-scf-to-cf),any(lvx-schedule),lvx-emit-asm)' -o /dev/null | FileCheck %s --check-prefix=STAGED
 // KEPT: loopdo
 // KEPT: end of hardware loop body -- LOOPDO back-edge is implicit; 4 cycles per trip
 // STAGED: loopdo

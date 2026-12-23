@@ -87,6 +87,98 @@ static ResourceVector demandOf(Operation *op, bool prefix = true) {
   return d;
 }
 
+SmallPtrSet<Operation *, 8>
+mlir::lvx::relaxableAddressChains(lvx_scf::ForOp loop,
+                                  SmallVectorImpl<Operation *> *charged) {
+  Block &body = *loop.getBody();
+  Value iv = loop.getInductionVar();
+  auto outside = [&](Value v) {
+    return !loop->isAncestor(v.getParentRegion()->getParentOp());
+  };
+  // Each candidate's form: `inv + scale * iv + c` -- `inv` null for a value
+  // of the induction alone.
+  DenseMap<Operation *, std::pair<Value, int64_t>> form;
+  auto ivOnly = [&](Value x) -> std::optional<int64_t> {
+    if (x == iv)
+      return 1;
+    if (Operation *d = x.getDefiningOp(); d && form.count(d) && !form[d].first)
+      return form[d].second;
+    return std::nullopt;
+  };
+  for (Operation &op : body.without_terminator()) {
+    auto shifted = [&](Value x, Value y, int64_t n) {
+      if (form.count(&op) || !outside(y))
+        return;
+      if (std::optional<int64_t> sc = ivOnly(x))
+        form[&op] = {y, n * *sc};
+    };
+    if (auto a = dyn_cast<AdddImmOp>(op)) {
+      Value x = a.getOperand();
+      if (x == iv)
+        form[&op] = {Value(), 1};
+      else if (Operation *d = x.getDefiningOp(); d && form.count(d))
+        form[&op] = form[d];
+    } else if (auto a = dyn_cast<AdddOp>(op)) {
+      shifted(a.getLhs(), a.getRhs(), 1);
+      shifted(a.getRhs(), a.getLhs(), 1);
+    } else if (auto a = dyn_cast<Addx2dOp>(op)) {
+      shifted(a.getLhs(), a.getRhs(), 2);
+    } else if (auto a = dyn_cast<Addx4dOp>(op)) {
+      shifted(a.getLhs(), a.getRhs(), 4);
+    } else if (auto a = dyn_cast<Addx8dOp>(op)) {
+      shifted(a.getLhs(), a.getRhs(), 8);
+    } else if (auto a = dyn_cast<Addx16dOp>(op)) {
+      shifted(a.getLhs(), a.getRhs(), 16);
+    }
+  }
+  SmallPtrSet<Operation *, 8> chain;
+  for (auto &[op, f] : form)
+    if (!f.first || llvm::is_contained({1, 2, 4, 8, 16}, f.second))
+      chain.insert(op);
+  // A link reads the induction, invariants and links only, and is read only
+  // by links and as the base of a base + displacement access of the body --
+  // an address of the induction alone is no access's base.
+  for (bool changed = true; changed;) {
+    changed = false;
+    for (Operation *op : llvm::to_vector(chain)) {
+      bool ok = llvm::all_of(op->getOperands(), [&](Value v) {
+        Operation *def = v.getDefiningOp();
+        return v == iv || outside(v) || (def && chain.contains(def));
+      });
+      for (OpOperand &use : op->getUses()) {
+        Operation *user = use.getOwner();
+        if (user->getBlock() != &body || isa<lvx_scf::YieldOp>(user)) {
+          ok = false;
+          continue;
+        }
+        if (chain.contains(user))
+          continue;
+        std::optional<Displacement> d = displacementOf(user);
+        ok &= d && d->base == &use && form[op].first;
+      }
+      if (!ok) {
+        chain.erase(op);
+        changed = true;
+      }
+    }
+  }
+  if (charged) {
+    SmallVector<std::pair<Value, int64_t>> seen;
+    for (Operation &op : body.without_terminator()) {
+      if (!chain.contains(&op) || !form[&op].first)
+        continue;
+      bool base = llvm::any_of(op.getUses(), [&](OpOperand &use) {
+        return !chain.contains(use.getOwner());
+      });
+      if (base && !llvm::is_contained(seen, form[&op])) {
+        seen.push_back(form[&op]);
+        charged->push_back(&op);
+      }
+    }
+  }
+  return chain;
+}
+
 /// The mask operand of a tail-tagged access (`kTailMaskAttr`), else null.
 static Value tailMaskOperand(Operation *op) {
   if (!op->hasAttr(kTailMaskAttr))
@@ -106,7 +198,7 @@ static Value tailMaskOperand(Operation *op) {
 /// computes none of these, and a straight-line section that needs one
 /// recomputes it for its iteration (Pipeline.cpp's `maskChain`, the same
 /// set).
-static SmallPtrSet<Operation *, 8> tailMaskChains(Block &body) {
+SmallPtrSet<Operation *, 8> mlir::lvx::tailMaskChains(Block &body) {
   SmallPtrSet<Operation *, 8> chain;
   SmallVector<Operation *> work;
   for (Operation &op : body)
@@ -166,6 +258,15 @@ FailureOr<ModuloProblem> ModuloProblem::build(lvx_scf::ForOp loop,
   // access's iteration into more stages and the kernel unroll to 8, which
   // then did not allocate.
   SmallPtrSet<Operation *, 8> chain = tailMaskChains(*loop.getBody());
+  // Inductive relaxation (kRelaxAttr): an address of the induction is read
+  // through one pointer whatever instance it is, so its chain orders no
+  // access and holds no register; only its stream's bump is charged, one
+  // TINY an iteration as lvx-gcc charges its induction's, a conservative
+  // bound on the kernel's one a trip.
+  SmallVector<Operation *> charged;
+  if (loop->hasAttr(kRelaxAttr))
+    for (Operation *op : relaxableAddressChains(loop, &charged))
+      chain.insert(op);
 
   // Flow dependences. A value arriving through an `iter_arg` is produced by
   // the previous iteration's yield operand, hence an arc of distance one --
@@ -345,7 +446,7 @@ FailureOr<ModuloProblem> ModuloProblem::build(lvx_scf::ForOp loop,
   // What each node reserves, and how wide the value it defines is.
   SmallVector<unsigned> demandTotal(kNumResources, 0);
   for (Operation *op : p.ops)
-    p.demand.push_back(chain.contains(op)
+    p.demand.push_back(chain.contains(op) && !llvm::is_contained(charged, op)
                            ? ResourceVector{}
                            : demandOf(op, /*prefix=*/!tailMaskOperand(op)));
   if (p.induction) {
@@ -472,10 +573,10 @@ mlir::lvx::checkResources(const ModuloProblem &p, int64_t ii,
 
 ModuloEngine::~ModuloEngine() = default;
 
-std::optional<ModuloSchedule> mlir::lvx::scheduleLoop(const ModuloProblem &p,
-                                                      ModuloEngine &engine,
-                                                      unsigned maxRegisters,
-                                                      std::string &why) {
+std::optional<ModuloSchedule>
+mlir::lvx::scheduleLoop(const ModuloProblem &p, ModuloEngine &engine,
+                        unsigned maxRegisters, std::string &why,
+                        std::optional<int64_t> lastII) {
   // THE LADDER, AND IT IS ALL THE DRIVER DOES. Whatever search the engine
   // does at one interval is behind `scheduleAtII`; acceptance is the
   // framework's, so an engine's answer -- an external solver's included --
@@ -488,7 +589,8 @@ std::optional<ModuloSchedule> mlir::lvx::scheduleLoop(const ModuloProblem &p,
                           << p.arcs.size()
                           << " arcs, RecMII " << p.recMII << ", ResMII "
                           << p.resMII << "\n");
-  for (int64_t ii = first; ii <= first + kMaxPeriodRaise; ++ii) {
+  int64_t last = lastII ? *lastII : first + kMaxPeriodRaise;
+  for (int64_t ii = first; ii <= last; ++ii) {
     ModuloSchedule s;
     s.ii = ii;
     std::string refusal;
@@ -657,27 +759,25 @@ LogicalResult mlir::lvx::moduloScheduleFunction(lvx_func::FuncOp func,
     if (isInnermostLoop(loop))
       loops.push_back(loop);
   });
-  if (o.inductiveRelaxation)
-    for (lvx_scf::ForOp loop : loops)
-      loop->setAttr(kRelaxAttr, UnitAttr::get(loop.getContext()));
 
   // One loop's schedule, from the engine asked for, and DSP if that fails.
   auto attempt = [&](lvx_scf::ForOp loop, FailureOr<ModuloProblem> &p,
-                     std::optional<ModuloSchedule> &s,
-                     std::string &why) -> LogicalResult {
+                     std::optional<ModuloSchedule> &s, std::string &why,
+                     std::optional<int64_t> lastII =
+                         std::nullopt) -> LogicalResult {
     p = ModuloProblem::build(loop, o.addressAnalysis);
     if (failed(p))
       return failure();
     std::unique_ptr<ModuloEngine> engine =
         o.engine == "rcms" ? createRCMSEngine(*p, o.rcms) : createDSPEngine(*p);
-    s = scheduleLoop(*p, *engine, o.maxRegisters, why);
+    s = scheduleLoop(*p, *engine, o.maxRegisters, why, lastII);
 
     // DSP is what runs when the solver fails: it needs nothing outside the
     // compiler, so it is the incumbent an RCMS answer has to replace.
     if (!s && o.engine == "rcms" && o.fallback) {
       std::unique_ptr<ModuloEngine> dsp = createDSPEngine(*p);
       std::string dspWhy;
-      s = scheduleLoop(*p, *dsp, o.maxRegisters, dspWhy);
+      s = scheduleLoop(*p, *dsp, o.maxRegisters, dspWhy, lastII);
       loop.emitRemark("rcms found no schedule (")
           << why << "); " << (s ? "dsp's is taken" : "nor did dsp");
       if (!s)
@@ -723,6 +823,43 @@ LogicalResult mlir::lvx::moduloScheduleFunction(lvx_func::FuncOp func,
         why = splitWhy;
       } else {
         split.erase();
+      }
+    }
+    // INDUCTIVE RELAXATION, never at a cost. Its contribution is register
+    // pressure; the schedule it allows is kept only if it is no slower --
+    // no more period, so no longer trip, and no more stages times period,
+    // so no longer fill and drain -- than the plain one, which it is tried
+    // against at that period at most. A loop with no plain schedule is the case it exists
+    // for, and gets the whole ladder.
+    if (o.inductiveRelaxation && (!s || s->pipelined) &&
+        !relaxableAddressChains(loop).empty()) {
+      auto stages = [&](const ModuloProblem &q, const ModuloSchedule &t) {
+        int64_t last = 0;
+        for (unsigned i = 0; i != q.ops.size(); ++i)
+          last = std::max(last, t.dates[i]);
+        return last / t.ii + 1;
+      };
+      loop->setAttr(kRelaxAttr, UnitAttr::get(loop.getContext()));
+      FailureOr<ModuloProblem> rp = failure();
+      std::optional<ModuloSchedule> rs;
+      std::string relaxWhy;
+      bool better =
+          succeeded(attempt(loop, rp, rs, relaxWhy,
+                            s ? std::optional<int64_t>(s->ii) : std::nullopt)) &&
+          rs && rs->pipelined &&
+          (!s || (rs->ii <= s->ii &&
+                  stages(*rp, *rs) * rs->ii <= stages(*p, *s) * s->ii));
+      LLVM_DEBUG(llvm::dbgs()
+                 << "lvx-modulo-schedule: relaxed "
+                 << (rs ? Twine(rs->ii).str() : std::string("none"))
+                 << " against plain "
+                 << (s ? Twine(s->ii).str() : std::string("none")) << ": "
+                 << (better ? "relaxed" : "plain") << "\n");
+      if (better) {
+        p = std::move(rp);
+        s = rs;
+      } else {
+        loop->removeAttr(kRelaxAttr);
       }
     }
     DEBUG_WITH_TYPE("lvx-unroll-bound",
