@@ -342,19 +342,23 @@ lvx_func.func @saxpy_n_flags(%x: !lvx.reg<r0>, %y: !lvx.reg<r1>, %a: !lvx.reg<r2
 // their displacements absorbing how far each is from it -- no `addx4d` of
 // the induction in the kernel, and an access after the bump reads the bumped
 // pointer, a trip's stride less.
+// Charged for that, the schedule reaches II 2 against the plain 3: a kernel
+// period of 8 cycles for four iterations, where the plain one takes 12.
 // RELAX-LABEL: lvx_func.func @vaxpy_tail
 // RELAX: lvx_scf.for {{.*}} iter_args(
 // RELAX-NEXT: ^bb0({{.*}}, %[[Y:arg[0-9]+]]: !lvx.reg, %[[X:arg[0-9]+]]: !lvx.reg):
 // RELAX-NOT: {{addx4d|taild|masked_}}
-// RELAX: lvx.lo %[[Y]], 128
+// RELAX: lvx.so %{{.*}}, %[[Y]], 0
+// RELAX: lvx.lo %[[X]], 32
+// RELAX: lvx.lo %[[Y]], 160
 // RELAX-NOT: addx4d
-// RELAX: %[[Y1:.*]] = lvx.addd_i %[[Y]], 128
-// RELAX: lvx.so %{{.*}}, %[[Y1]], 0
 // RELAX: %[[X1:.*]] = lvx.addd_i %[[X]], 128
 // RELAX: lvx.lo %[[X1]], 0
+// RELAX: %[[Y1:.*]] = lvx.addd_i %[[Y]], 128
+// RELAX: lvx.lo %[[Y1]], 128
 // RELAX-NOT: addx4d
 // RELAX: lvx_scf.yield {{.*}}, %[[Y1]], %[[X1]] :
-// RELAX: } {lvx.kernel_period
+// RELAX: } {lvx.kernel_period = 8 : i64}
 //
 // Where a copy past the count could raise a flag -- the scale is an
 // argument, and 0 * inf is invalid -- the unrolled loop runs full iterations
