@@ -130,7 +130,7 @@
 // GUARD-LABEL: lvx_func.func @vaxpy_tail
 // GUARD: lvx_scf.for
 // GUARD-NOT: {{lvx.guarded|masked_load u?s }}
-// GUARD: lvx.masked_store
+// GUARD: lvx.masked_store {{.*}}lvx.tail_mask
 // GUARD-NOT: {{lvx.guarded|masked_load u?s }}
 // GUARD: lvx.masked_store
 // GUARD-NOT: {{lvx.guarded|lvx.unroll_remainder}}
@@ -155,6 +155,14 @@
 // GPIPE-NOT: lvx.sbfd
 // GPIPE: } {lvx.kernel_period = 12 : i64}
 // GPIPE: lvx.guarded dgtz
+//
+// And the kernel of the rounded-up tail-masked loop has no mask: the masks
+// of the copies are the tail's, like the guards.
+// GPIPE-LABEL: lvx_func.func @vaxpy_tail
+// GPIPE: lvx_scf.for {{.*}} iter_args(
+// GPIPE-NOT: {{taild|masked_}}
+// GPIPE: } {lvx.kernel_period
+// GPIPE: lvx.masked_store
 
 // LOOP-LABEL: lvx_func.func @safelen
 // LOOP: {lvx.safelen = 2 : i64}
@@ -299,12 +307,28 @@ lvx_func.func @saxpy_n_flags(%x: !lvx.reg<r0>, %y: !lvx.reg<r1>, %a: !lvx.reg<r2
   lvx_func.return
 }
 
-// remainder=loop with the loop's tail mask: the unrolled loop runs full
-// iterations only, floor(n / 4) of them rounded down to the factor -- no
-// `addd_i 3` before the shift -- so its copies load and store unmasked and
-// the mask chains are gone; the remainder loop, at most four iterations of
-// which the last may be partial, keeps them.
+// A loop under its own tail mask is unrolled as lvx-gcc unfolds, under the
+// default remainder too: ceil(m / 4) trips and no remainder loop. The last
+// trip's copies past the count are disabled by their own masks, which have
+// no lane set there, so nothing is guarded; the masks are marked as the
+// tail's for -lvx-pipeline, whose kernel drops them.
 // LOOP-LABEL: lvx_func.func @vaxpy_tail
+// LOOP: %[[M:.*]] = lvx.srsd_i
+// LOOP-NEXT: %[[M3:.*]] = lvx.addd_i %[[M]], 3
+// LOOP-NEXT: lvx.srsd_i %[[M3]], 2
+// LOOP: lvx_scf.for
+// LOOP-NOT: lvx.guarded
+// LOOP: lvx.masked_store {{.*}}lvx.tail_mask
+// LOOP-NOT: {{lvx.guarded|lvx.unroll_remainder}}
+// LOOP: lvx_func.return
+//
+// Where a copy past the count could raise a flag -- the scale is an
+// argument, and 0 * inf is invalid -- the unrolled loop runs full iterations
+// only, floor(n / 4) of them rounded down to the factor (no `addd_i 3`
+// before the shift), so its copies load and store unmasked and the mask
+// chains are gone; the remainder loop, at most four iterations of which the
+// last may be partial, keeps them.
+// LOOP-LABEL: lvx_func.func @vaxpy_tail_arg
 // LOOP: %[[D:.*]] = lvx.sbfd
 // LOOP-NEXT: lvx.srsd_i %[[D]], 2
 // LOOP: lvx_scf.for

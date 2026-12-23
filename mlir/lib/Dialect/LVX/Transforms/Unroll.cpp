@@ -585,19 +585,31 @@ struct LVXUnrollPass : public lvx::impl::LVXUnrollPassBase<LVXUnrollPass> {
     return std::nullopt;
   }
 
+  /// Whether a loop under its own tail mask is unrolled as lvx-gcc unfolds:
+  /// ceil(m / u) trips and no remainder, the last trip's copies past the
+  /// count disabled by their own masks, which have no lane set there. Taken
+  /// for a run-time count under `loop` and `guard` alike, whenever no copy
+  /// past the count can do anything a mask does not disable
+  /// (`unguardable`). The kernel drops the masks (`kTailMaskAttr`).
+  bool roundsUpTail(lvx_scf::ForOp loop, int64_t step,
+                    std::optional<int64_t> trip,
+                    const SmallPtrSetImpl<Operation *> &tail) {
+    return !trip && !tail.empty() && remainder != "superblock" &&
+           !unguardable(loop, step);
+  }
+
   /// Whether the unrolled loop's copies are all of full iterations, so may
   /// drop the loop's tail mask: when a remainder runs the partial one -- the
-  /// straight-line copies of a constant count, or the remainder loop. Not
-  /// `superblock`, whose u - 1 copies hold the remainder only when the
-  /// unrolled loop takes every iteration it can, partial or not, nor a
-  /// `guard` that is taken, which has no remainder.
+  /// straight-line copies of a constant count, or the remainder loop of a
+  /// loop that cannot round up (`roundsUpTail`). Not `superblock`, whose
+  /// u - 1 copies hold the remainder only when the unrolled loop takes every
+  /// iteration it can, partial or not.
   bool dropsTailMasks(lvx_scf::ForOp loop, int64_t step,
-                      std::optional<int64_t> trip) {
-    if (trip || remainder == "loop")
-      return true;
-    if (remainder == "guard")
-      return unguardable(loop, step).has_value();
-    return false;
+                      std::optional<int64_t> trip,
+                      const SmallPtrSetImpl<Operation *> &tail) {
+    if (tail.empty() || remainder == "superblock")
+      return false;
+    return trip || !roundsUpTail(loop, step, trip, tail);
   }
 
   unsigned chooseFactor(lvx_scf::ForOp loop, int64_t step,
@@ -613,7 +625,10 @@ struct LVXUnrollPass : public lvx::impl::LVXUnrollPassBase<LVXUnrollPass> {
     // body has the loop's tail mask and the remainder takes the last
     // iteration (`unroll`).
     SmallPtrSet<Operation *, 4> tail = tailMaskedAccesses(loop, step);
-    bool unmask = !tail.empty() && dropsTailMasks(loop, step, trip);
+    // Rounded up, the kernel drops the copies' masks as well: either way the
+    // steady state runs them unmasked.
+    bool unmask = dropsTailMasks(loop, step, trip, tail) ||
+                  roundsUpTail(loop, step, trip, tail);
     Candidate best;
     std::optional<int64_t> own =
         ownBoundOf(loop, step, addressAnalysis, coalesce, unmask);
@@ -648,7 +663,8 @@ struct LVXUnrollPass : public lvx::impl::LVXUnrollPassBase<LVXUnrollPass> {
     // factor, and its copies access memory unmasked; the remainder, which
     // keeps the masks, takes the partial one.
     SmallPtrSet<Operation *, 4> tail = tailMaskedAccesses(loop, step);
-    bool unmask = !tail.empty() && dropsTailMasks(loop, step, trip);
+    bool unmask = dropsTailMasks(loop, step, trip, tail);
+    bool roundUp = roundsUpTail(loop, step, trip, tail);
 
     if (trip) {
       int64_t lb = *constantOf(loop.getLowerBound());
@@ -691,10 +707,15 @@ struct LVXUnrollPass : public lvx::impl::LVXUnrollPassBase<LVXUnrollPass> {
     }
     // `guard` rounds the trips up, ceil(m / u), and leaves no remainder: the
     // last trip's copies past the count are dead, their stores guarded.
-    bool guard = remainder == "guard" && !unmask;
+    bool guard = (remainder == "guard" && !unmask) || roundUp;
     if (remainder == "guard" && unmask)
       // The decline, said once: `dropsTailMasks` asked `unguardable`.
       emitGuardDecline(loop, *unguardable(loop, step));
+    // The copies' masks say they are the tail's, for `-lvx-pipeline`: the
+    // clones carry the attribute, and the original loop is erased.
+    if (roundUp)
+      for (Operation *op : tail)
+        op->setAttr(kTailMaskAttr, b.getUnitAttr());
     if (guard)
       if (std::optional<StringRef> why = unguardable(loop, step)) {
         emitGuardDecline(loop, *why);

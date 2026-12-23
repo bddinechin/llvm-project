@@ -251,7 +251,8 @@ static bool isTailMasked(Operation *op, lvx_scf::ForOp loop, int64_t step) {
   // loop's own.
   if (isa<GuardedOp>(op))
     return op->hasAttr(kTailGuardAttr);
-  return isLoopTailMask(mask, loop, step);
+  // Likewise an unrolled copy's mask (`kTailMaskAttr`), at its own offset.
+  return op->hasAttr(kTailMaskAttr) || isLoopTailMask(mask, loop, step);
 }
 
 static std::optional<Bounds> boundsOf(lvx_scf::ForOp loop) {

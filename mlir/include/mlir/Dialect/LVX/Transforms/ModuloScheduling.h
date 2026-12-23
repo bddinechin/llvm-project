@@ -87,6 +87,12 @@ constexpr llvm::StringLiteral kUnrollRemainderAttr = "lvx.unroll_remainder";
 /// passes by less than one trip. `-lvx-pipeline` drops it in the kernel,
 /// which holds no instance of the last trip, as it drops a `taild` mask.
 constexpr llvm::StringLiteral kTailGuardAttr = "lvx.tail_guard";
+/// On a masked access in a loop: its mask is the original loop's tail mask,
+/// all lanes set on every trip but the last -- `-lvx-unroll`'s copies of a
+/// loop under its own tail mask, rounded up, whose masks test the original
+/// bound at the copy's own offset. `-lvx-pipeline` drops it in the kernel,
+/// as it drops `kTailGuardAttr`.
+constexpr llvm::StringLiteral kTailMaskAttr = "lvx.tail_mask";
 /// On a memory access in a software-pipelined kernel: `[class, offset,
 /// width]`, what `-lvx-pipeline` knew of its address before allocation, for
 /// the bundler, which sees one trip after it. Two accesses of one class
