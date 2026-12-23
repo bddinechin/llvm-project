@@ -186,6 +186,8 @@ static bool sameBound(Value a, Value b) {
   return x && y && *x == *y;
 }
 
+} // namespace
+
 /// Whether `mask` is the loop tail's, possibly widened to bytes by an
 /// `extb*d`, at a lane count no wider than the step. Two shapes are:
 ///
@@ -199,7 +201,8 @@ static bool sameBound(Value a, Value b) {
 /// stays masked: a mask computed from data, a bound that is not the loop's,
 /// or a lane count past the step, whose high lanes reach into the next
 /// iteration and may be off on any of them.
-static bool isLoopTailMask(Value mask, lvx_scf::ForOp loop, int64_t step) {
+bool mlir::lvx::isLoopTailMask(Value mask, lvx_scf::ForOp loop,
+                                int64_t step) {
   if (Operation *def = mask.getDefiningOp();
       def && isa<Extb2dOp, Extb4dOp, Extb8dOp>(def))
     mask = def->getOperand(0);
@@ -222,6 +225,8 @@ static bool isLoopTailMask(Value mask, lvx_scf::ForOp loop, int64_t step) {
   return floor && floor.getValue().isZero() && sub && sub.getLhs() == iv &&
          sameBound(sub.getRhs(), ub);
 }
+
+namespace {
 
 /// The mask of a masked access, the condition of a guard, or null.
 static Value maskOf(Operation *op) {
@@ -986,6 +991,13 @@ Operation *PipelineBuilder::cloneUnmaskedAccess(OpBuilder &b, Operation *op,
   // captures, which the caller mapped (`readsOf`).
   if (auto guarded = dyn_cast<GuardedOp>(op))
     return b.clone(*guarded.guardedOp(), map);
+  return plainAccess(b, op, map);
+}
+
+} // namespace
+
+Operation *mlir::lvx::plainAccess(OpBuilder &b, Operation *op,
+                                  IRMapping &map) {
   Location loc = op->getLoc();
   if (auto ml = dyn_cast<MaskedLoadOp>(op)) {
     Value base = map.lookupOrDefault(ml.getBase());
@@ -1003,6 +1015,8 @@ Operation *PipelineBuilder::cloneUnmaskedAccess(OpBuilder &b, Operation *op,
     return b.create<SoOp>(loc, value, base, ms.getOffsetAttr());
   return b.create<SqOp>(loc, value, base, ms.getOffsetAttr());
 }
+
+namespace {
 
 /// Leaves the kernel's schedule for the allocator: the period on the loop, and
 /// a cycle on every operation. The window's instances have theirs already.

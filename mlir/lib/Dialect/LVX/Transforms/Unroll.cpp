@@ -26,9 +26,11 @@
 #include "mlir/Dialect/LVX/Transforms/Passes.h"
 
 #include "mlir/Dialect/LVX/Analysis/AddressAnalysis.h"
+#include "mlir/Dialect/LVX/Analysis/MemoryObjects.h"
 #include "mlir/Dialect/LVX/IR/LVX.h"
 #include "mlir/Dialect/LVX/Transforms/Coalesce.h"
 #include "mlir/Dialect/LVX/Transforms/ModuloScheduling.h"
+#include "mlir/Dialect/LVX/Transforms/Pipeline.h"
 #include "mlir/Dialect/LVXFunc/IR/LVXFunc.h"
 #include "mlir/Dialect/LVXSCF/IR/LVXSCF.h"
 #include "mlir/IR/Dominance.h"
@@ -204,13 +206,23 @@ static Value addConstant(OpBuilder &b, Location loc, Value base, int64_t imm) {
 
 /// One copy of `loop`'s body at `b`, the induction `iv` and the carried values
 /// `carried`; returns what it yields.
-static SmallVector<Value> cloneBody(OpBuilder &b, lvx_scf::ForOp loop, Value iv,
-                                    ValueRange carried) {
+static SmallVector<Value>
+cloneBody(OpBuilder &b, lvx_scf::ForOp loop, Value iv, ValueRange carried,
+          const SmallPtrSetImpl<Operation *> *unmask = nullptr) {
   IRMapping map;
   map.map(loop.getInductionVar(), iv);
   map.map(loop.getRegionIterArgs(), carried);
-  for (Operation &op : loop.getBody()->without_terminator())
+  for (Operation &op : loop.getBody()->without_terminator()) {
+    // An access under the loop's tail mask, in a copy of a full iteration:
+    // the plain access, every lane being set.
+    if (unmask && unmask->contains(&op)) {
+      Operation *plain = plainAccess(b, &op, map);
+      copyMemoryTags(&op, plain);
+      map.map(op.getResults(), plain->getResults());
+      continue;
+    }
     b.clone(op, map);
+  }
   auto yield = cast<lvx_scf::YieldOp>(loop.getBody()->getTerminator());
   return llvm::map_to_vector(yield.getResults(), [&](Value v) {
     return map.lookupOrDefault(v);
@@ -233,23 +245,139 @@ static bool acceptsVariant(Operation *op) {
   return false;
 }
 
+/// Whether `op` is a masked access under `loop`'s own tail mask
+/// (`isLoopTailMask`). In a dead copy -- an iteration past the bound -- that
+/// mask has no lane set, so the access is already disabled: a store writes
+/// nothing, and a load touches no memory and returns zeros, `maskm` zeroing
+/// the lanes it does not read.
+static bool isTailMaskedAccess(Operation *op, lvx_scf::ForOp loop,
+                               int64_t step) {
+  if (auto ml = dyn_cast<MaskedLoadOp>(op))
+    return isLoopTailMask(ml.getMask(), loop, step);
+  if (auto ms = dyn_cast<MaskedStoreOp>(op))
+    return isLoopTailMask(ms.getMask(), loop, step);
+  return false;
+}
+
+/// The body's accesses under `loop`'s tail mask (`isTailMaskedAccess`).
+static SmallPtrSet<Operation *, 4> tailMaskedAccesses(lvx_scf::ForOp loop,
+                                                      int64_t step) {
+  SmallPtrSet<Operation *, 4> set;
+  for (Operation &op : loop.getBody()->without_terminator())
+    if (isTailMaskedAccess(&op, loop, step))
+      set.insert(&op);
+  return set;
+}
+
+/// Erases what the unmasked accesses left dead in `block`: the tail masks'
+/// chains, `sbfd`/`maxd`/`taild`/`extb*d`.
+static void eraseDeadOps(Block *block) {
+  // Backwards, so a chain's producer is dead by the time it is reached.
+  SmallVector<Operation *> ops;
+  for (Operation &op : block->without_terminator())
+    ops.push_back(&op);
+  for (Operation *op : llvm::reverse(ops))
+    if (isOpTriviallyDead(op))
+      op->erase();
+}
+
+namespace {
+/// What a value is known to hold, in every lane, in a dead copy of the body.
+enum class DeadValue { Unknown, Zero, Finite };
+} // namespace
+
+/// `v` as an operand of a dead copy: a value of the body from `known`, one
+/// from outside the loop when it is a constant, or a splat of one. A
+/// constant is Zero when it is the integer or float zero (both are +0), and
+/// Finite when it is a finite float.
+static DeadValue deadValueOf(Value v,
+                             const DenseMap<Value, DeadValue> &known) {
+  if (auto it = known.find(v); it != known.end())
+    return it->second;
+  Operation *def = v.getDefiningOp();
+  if (!def)
+    return DeadValue::Unknown;
+  if (auto li = dyn_cast<LiOp>(def)) {
+    if (auto i = dyn_cast<IntegerAttr>(li.getValue()))
+      return i.getValue().isZero() ? DeadValue::Zero : DeadValue::Unknown;
+    if (auto f = dyn_cast<FloatAttr>(li.getValue())) {
+      if (f.getValue().isPosZero())
+        return DeadValue::Zero;
+      return f.getValue().isFinite() ? DeadValue::Finite : DeadValue::Unknown;
+    }
+    return DeadValue::Unknown;
+  }
+  if (def->getName().getStringRef().starts_with("lvx.splat") &&
+      def->getNumOperands() == 1)
+    return deadValueOf(def->getOperand(0), known);
+  return DeadValue::Unknown;
+}
+
+/// Whether the FP operation `op` raises no flag in a dead copy, and what it
+/// leaves there. A product with a +0 factor and a finite other factor is an
+/// exact zero, and so is a sum of zeros, in every rounding mode; neither
+/// raises a flag. `fneg`/`fabs` never raise one and keep what they read.
+/// The `.wc` complex forms are sums of such products, so the same holds.
+static std::optional<DeadValue>
+deadFPResult(Operation *op, const DenseMap<Value, DeadValue> &known) {
+  StringRef name = op->getName().getStringRef();
+  auto at = [&](unsigned i) { return deadValueOf(op->getOperand(i), known); };
+  auto zeroProduct = [&](DeadValue a, DeadValue b) {
+    return (a == DeadValue::Zero && b != DeadValue::Unknown) ||
+           (b == DeadValue::Zero && a != DeadValue::Unknown);
+  };
+  if (name.starts_with("lvx.fneg") || name.starts_with("lvx.fabs"))
+    return op->getNumOperands() == 1 ? at(0) : DeadValue::Unknown;
+  if (op->getNumOperands() == 2 && name.starts_with("lvx.fmul") &&
+      zeroProduct(at(0), at(1)))
+    return DeadValue::Zero;
+  if (op->getNumOperands() == 2 &&
+      (name.starts_with("lvx.fadd") || name.starts_with("lvx.fsbf")) &&
+      at(0) == DeadValue::Zero && at(1) == DeadValue::Zero)
+    return DeadValue::Zero;
+  // `ffma`/`ffms` read the factors first and the accumulator last.
+  if (op->getNumOperands() == 3 &&
+      (name.starts_with("lvx.ffma") || name.starts_with("lvx.ffms")) &&
+      zeroProduct(at(0), at(1)) && at(2) == DeadValue::Zero)
+    return DeadValue::Zero;
+  return std::nullopt;
+}
+
 /// Why `loop`'s tail copies cannot be guarded (`remainder=guard`), or nothing.
 /// A guard holds an instruction with no result, so what a dead copy may do
 /// is limited to what a false guard or a dismissible load leaves unseen: pure
 /// ops, loads with a speculative form, and stores. A carried value is out --
-/// the dead copy would update it. So is a pure op that is not speculatable:
-/// an FP op raising IEEE flags, unless `lvx.ignore_fp_flags` says the flags
-/// do not matter (LVX.h) -- the dead copy computes on the zeros its `.s`
-/// loads return, and inf * 0 raises invalid.
-static std::optional<StringRef> unguardable(lvx_scf::ForOp loop) {
+/// the dead copy would update it. A masked access under the loop's own tail
+/// mask needs neither guard nor `.s`: the mask disables it already. A store
+/// under any other mask is out, the guard and the `maskm` prefix not
+/// sharing an instruction.
+///
+/// A pure op that is not speculatable is an FP op raising IEEE flags. It is
+/// admitted when `lvx.ignore_fp_flags` says the flags do not matter (LVX.h),
+/// or when the dead copy provably computes it on values that raise nothing:
+/// the zeros the tail-masked loads return and finite constants
+/// (`deadFPResult`). A plain load's dead copy reads past the end, so what an
+/// FP op computes on it is unknown.
+static std::optional<StringRef> unguardable(lvx_scf::ForOp loop,
+                                            int64_t step) {
   if (!loop.getInitArgs().empty())
     return StringRef("a loop-carried value");
+  DenseMap<Value, DeadValue> known;
   for (Operation &op : loop.getBody()->without_terminator()) {
     if (op.getNumRegions())
       return StringRef("an operation with a region");
+    if (isTailMaskedAccess(&op, loop, step)) {
+      if (isa<MaskedLoadOp>(op))
+        known[op.getResult(0)] = DeadValue::Zero;
+      continue;
+    }
     if (isMemoryEffectFree(&op)) {
-      if (!isSpeculatable(&op))
-        return StringRef("an operation that may raise FP flags");
+      std::optional<DeadValue> d = deadFPResult(&op, known);
+      if (d && op.getNumResults() == 1)
+        known[op.getResult(0)] = *d;
+      if ((!d || *d == DeadValue::Unknown) && !isSpeculatable(&op))
+        return StringRef("an operation that may raise FP flags in a copy "
+                         "past the count");
       continue;
     }
     if (isLoad(&op)) {
@@ -257,6 +385,8 @@ static std::optional<StringRef> unguardable(lvx_scf::ForOp loop) {
         return StringRef("a load with no speculative form");
       continue;
     }
+    if (isa<MaskedStoreOp>(op))
+      return StringRef("a store under a mask other than the loop's tail");
     if (op.getNumResults() != 0)
       return StringRef("a side effect with a result");
   }
@@ -267,14 +397,15 @@ static std::optional<StringRef> unguardable(lvx_scf::ForOp loop) {
 /// one of the last trip. Each store runs under `guard.dgtz cond`, `cond`
 /// being ub - (iv + j * step), positive exactly when the copy's iteration
 /// exists; each load is made dismissible (`.s`, or `.us` for an uncached
-/// one), so reading past the end cannot fault. `unguardable` has admitted
-/// the body.
-static void cloneGuardedBody(OpBuilder &b, lvx_scf::ForOp loop, Value iv,
-                             Value cond) {
+/// one), so reading past the end cannot fault. An access under the loop's
+/// tail mask is cloned as it is: in a dead copy its mask is empty.
+/// `unguardable` has admitted the body.
+static void cloneGuardedBody(OpBuilder &b, lvx_scf::ForOp loop, int64_t step,
+                             Value iv, Value cond) {
   IRMapping map;
   map.map(loop.getInductionVar(), iv);
   for (Operation &op : loop.getBody()->without_terminator()) {
-    if (isMemoryEffectFree(&op)) {
+    if (isMemoryEffectFree(&op) || isTailMaskedAccess(&op, loop, step)) {
       b.clone(op, map);
       continue;
     }
@@ -296,6 +427,18 @@ static void cloneGuardedBody(OpBuilder &b, lvx_scf::ForOp loop, Value iv,
   }
 }
 
+/// Says why `remainder=guard` was declined. A remark, not a debug line: the
+/// output is then remainder=loop's, which is confusing unless something says
+/// so.
+static void emitGuardDecline(lvx_scf::ForOp loop, StringRef why) {
+  InFlightDiagnostic remark = loop.emitRemark()
+                              << "remainder=guard declined: the body holds "
+                              << why << "; the remainder loop instead";
+  if (why.contains("FP flags"))
+    remark << " (lvx.ignore_fp_flags, -convert-to-lvx=ignore-fp-flags, "
+              "lets it speculate)";
+}
+
 /// The loop's discardable attributes, `lvx.safelen` divided by `factor`.
 static void copyLoopAttrs(lvx_scf::ForOp from, lvx_scf::ForOp to,
                           unsigned factor) {
@@ -313,8 +456,9 @@ static void copyLoopAttrs(lvx_scf::ForOp from, lvx_scf::ForOp to,
 
 /// `loop`'s body `factor` times, from `loop`'s lower bound to `ub` by
 /// `factor` steps, at `b`. Not folded.
-static lvx_scf::ForOp buildUnrolled(OpBuilder &b, lvx_scf::ForOp loop,
-                                    int64_t step, unsigned factor, Value ub) {
+static lvx_scf::ForOp
+buildUnrolled(OpBuilder &b, lvx_scf::ForOp loop, int64_t step, unsigned factor,
+              Value ub, const SmallPtrSetImpl<Operation *> *unmask = nullptr) {
   Location loc = loop.getLoc();
   Value newStep = b.create<LiOp>(loc, loop.getStep().getType(),
                                  b.getI64IntegerAttr(step * factor));
@@ -331,7 +475,8 @@ static lvx_scf::ForOp buildUnrolled(OpBuilder &b, lvx_scf::ForOp loop,
   Value iv = body->getArgument(0);
   SmallVector<Value> carried(body->getArguments().drop_front());
   for (unsigned k = 0; k != factor; ++k)
-    carried = cloneBody(bb, loop, addConstant(bb, loc, iv, k * step), carried);
+    carried = cloneBody(bb, loop, addConstant(bb, loc, iv, k * step), carried,
+                        unmask);
   bb.create<lvx_scf::YieldOp>(loc, carried);
   return unrolled;
 }
@@ -360,7 +505,7 @@ static lvx_scf::ForOp buildGuarded(OpBuilder &b, lvx_scf::ForOp loop,
   // `sbfd(iv, ub)` is ub - iv: sbf subtracts its first source.
   Value left = bb.create<SbfdOp>(loc, iv.getType(), iv, loop.getUpperBound());
   for (unsigned k = 1; k != factor; ++k)
-    cloneGuardedBody(bb, loop, addConstant(bb, loc, iv, k * step),
+    cloneGuardedBody(bb, loop, step, addConstant(bb, loc, iv, k * step),
                      addConstant(bb, loc, left, -int64_t(k) * step));
   bb.create<lvx_scf::YieldOp>(loc, ValueRange{});
   return unrolled;
@@ -375,13 +520,16 @@ struct Candidate {
 
 /// The unrolled loop's bound, from a throwaway copy built in front of `loop`,
 /// with its accesses coalesced where that lowers it (`coalesce`).
-static std::optional<int64_t> boundOf(lvx_scf::ForOp loop, int64_t step,
-                                      unsigned factor, bool addressAnalysis,
-                                      bool coalesce) {
+static std::optional<int64_t>
+boundOf(lvx_scf::ForOp loop, int64_t step, unsigned factor,
+        bool addressAnalysis, bool coalesce,
+        const SmallPtrSetImpl<Operation *> *unmask) {
   OpBuilder b(loop);
   lvx_scf::ForOp trial =
-      buildUnrolled(b, loop, step, factor, loop.getUpperBound());
+      buildUnrolled(b, loop, step, factor, loop.getUpperBound(), unmask);
   Operation *stepOp = trial.getStep().getDefiningOp();
+  if (unmask)
+    eraseDeadOps(trial.getBody());
   foldAndShare(trial);
   if (coalesce)
     coalesceLoop(trial, addressAnalysis);
@@ -392,14 +540,28 @@ static std::optional<int64_t> boundOf(lvx_scf::ForOp loop, int64_t step,
 }
 
 /// The bound of `loop` itself, coalesced where that lowers it: the u = 1
-/// candidate, which the unrolled ones must beat.
-static std::optional<int64_t> ownBoundOf(lvx_scf::ForOp loop,
-                                         bool addressAnalysis, bool coalesce) {
-  if (!coalesce)
+/// candidate, which the unrolled ones must beat. With `unmask`, its tail
+/// masks dropped, as `-lvx-pipeline` drops them from the kernel.
+static std::optional<int64_t> ownBoundOf(lvx_scf::ForOp loop, int64_t step,
+                                         bool addressAnalysis, bool coalesce,
+                                         bool unmask) {
+  if (!coalesce && !unmask)
     return loopBound(loop, addressAnalysis);
   OpBuilder b(loop);
   auto trial = cast<lvx_scf::ForOp>(b.clone(*loop));
-  coalesceLoop(trial, addressAnalysis);
+  if (unmask) {
+    for (Operation *op : tailMaskedAccesses(trial, step)) {
+      OpBuilder ob(op);
+      IRMapping map;
+      Operation *plain = plainAccess(ob, op, map);
+      copyMemoryTags(op, plain);
+      op->replaceAllUsesWith(plain->getResults());
+      op->erase();
+    }
+    eraseDeadOps(trial.getBody());
+  }
+  if (coalesce)
+    coalesceLoop(trial, addressAnalysis);
   std::optional<int64_t> bound = loopBound(trial, addressAnalysis);
   trial.erase();
   return bound;
@@ -423,6 +585,21 @@ struct LVXUnrollPass : public lvx::impl::LVXUnrollPassBase<LVXUnrollPass> {
     return std::nullopt;
   }
 
+  /// Whether the unrolled loop's copies are all of full iterations, so may
+  /// drop the loop's tail mask: when a remainder runs the partial one -- the
+  /// straight-line copies of a constant count, or the remainder loop. Not
+  /// `superblock`, whose u - 1 copies hold the remainder only when the
+  /// unrolled loop takes every iteration it can, partial or not, nor a
+  /// `guard` that is taken, which has no remainder.
+  bool dropsTailMasks(lvx_scf::ForOp loop, int64_t step,
+                      std::optional<int64_t> trip) {
+    if (trip || remainder == "loop")
+      return true;
+    if (remainder == "guard")
+      return unguardable(loop, step).has_value();
+    return false;
+  }
+
   unsigned chooseFactor(lvx_scf::ForOp loop, int64_t step,
                         std::optional<int64_t> trip) {
     unsigned ops = llvm::range_size(loop.getBody()->without_terminator());
@@ -432,8 +609,14 @@ struct LVXUnrollPass : public lvx::impl::LVXUnrollPassBase<LVXUnrollPass> {
     if (factor)
       return llvm::isPowerOf2_32(factor) && fits(factor) ? factor : 1;
 
+    // The copies the unrolled loop will run unmasked: every one, when the
+    // body has the loop's tail mask and the remainder takes the last
+    // iteration (`unroll`).
+    SmallPtrSet<Operation *, 4> tail = tailMaskedAccesses(loop, step);
+    bool unmask = !tail.empty() && dropsTailMasks(loop, step, trip);
     Candidate best;
-    std::optional<int64_t> own = ownBoundOf(loop, addressAnalysis, coalesce);
+    std::optional<int64_t> own =
+        ownBoundOf(loop, step, addressAnalysis, coalesce, unmask);
     if (!own)
       return 1;
     best.bound = *own;
@@ -441,7 +624,8 @@ struct LVXUnrollPass : public lvx::impl::LVXUnrollPassBase<LVXUnrollPass> {
                             << best.bound);
     for (unsigned u = 2; u <= maxFactor && fits(u); u *= 2) {
       std::optional<int64_t> bound =
-          boundOf(loop, step, u, addressAnalysis, coalesce);
+          boundOf(loop, step, u, addressAnalysis, coalesce,
+                  unmask ? &tail : nullptr);
       LLVM_DEBUG(llvm::dbgs() << " | u=" << u << " bound "
                               << (bound ? *bound : -1));
       // bound / u < best.bound / best.factor, without the division.
@@ -459,11 +643,26 @@ struct LVXUnrollPass : public lvx::impl::LVXUnrollPassBase<LVXUnrollPass> {
     Type t = loop.getStep().getType();
     auto i64 = [&](int64_t v) { return b.getI64IntegerAttr(v); };
 
+    // With the loop's tail mask in the body, the unrolled loop runs full
+    // iterations only, ⌊(ub - lb) / step⌋ of them rounded down to the
+    // factor, and its copies access memory unmasked; the remainder, which
+    // keeps the masks, takes the partial one.
+    SmallPtrSet<Operation *, 4> tail = tailMaskedAccesses(loop, step);
+    bool unmask = !tail.empty() && dropsTailMasks(loop, step, trip);
+
     if (trip) {
       int64_t lb = *constantOf(loop.getLowerBound());
-      int64_t main = *trip / u, left = *trip % u;
+      int64_t full = *trip;
+      if (unmask)
+        full = (*constantOf(loop.getUpperBound()) - lb) / step;
+      int64_t main = full / u, left = *trip - main * u;
+      if (main == 0)
+        return; // not one trip of full iterations: the loop as it is
       Value ub = b.create<LiOp>(loc, t, i64(lb + main * u * step));
-      lvx_scf::ForOp unrolled = buildUnrolled(b, loop, step, u, ub);
+      lvx_scf::ForOp unrolled =
+          buildUnrolled(b, loop, step, u, ub, unmask ? &tail : nullptr);
+      if (unmask)
+        eraseDeadOps(unrolled.getBody());
       foldAndShare(unrolled);
       if (coalesce)
         coalesceLoop(unrolled, addressAnalysis);
@@ -482,26 +681,23 @@ struct LVXUnrollPass : public lvx::impl::LVXUnrollPassBase<LVXUnrollPass> {
     // A run-time count: m = ceil((ub - lb) / step) as SCFToCF computes
     // LOOPDO's, and the unrolled loop runs m / u trips. `ub >= lb` is assumed,
     // as LOOPDO assumes it; `srsd` rounds toward zero, the least wrong if not.
+    // Under `unmask`, m = floor((ub - lb) / step), the full iterations.
     Value m = b.create<SbfdOp>(loc, t, loop.getLowerBound(),
                                loop.getUpperBound()); // ub - lb
     if (step != 1) {
-      m = b.create<AdddImmOp>(loc, t, m, i64(step - 1));
+      if (!unmask)
+        m = b.create<AdddImmOp>(loc, t, m, i64(step - 1));
       m = b.create<SrsdImmOp>(loc, t, m, i64(llvm::Log2_64(step)));
     }
     // `guard` rounds the trips up, ceil(m / u), and leaves no remainder: the
     // last trip's copies past the count are dead, their stores guarded.
-    bool guard = remainder == "guard";
+    bool guard = remainder == "guard" && !unmask;
+    if (remainder == "guard" && unmask)
+      // The decline, said once: `dropsTailMasks` asked `unguardable`.
+      emitGuardDecline(loop, *unguardable(loop, step));
     if (guard)
-      if (std::optional<StringRef> why = unguardable(loop)) {
-        // A remark, not a debug line: the output is then byte-identical to
-        // remainder=loop, which is confusing unless something says so.
-        InFlightDiagnostic remark = loop.emitRemark()
-                                    << "remainder=guard declined: the body "
-                                       "holds "
-                                    << *why << "; the remainder loop instead";
-        if (why->contains("FP flags"))
-          remark << " (lvx.ignore_fp_flags, -convert-to-lvx=ignore-fp-flags, "
-                    "lets it speculate)";
+      if (std::optional<StringRef> why = unguardable(loop, step)) {
+        emitGuardDecline(loop, *why);
         guard = false;
       }
     if (guard)
@@ -509,8 +705,11 @@ struct LVXUnrollPass : public lvx::impl::LVXUnrollPassBase<LVXUnrollPass> {
     Value q = b.create<SrsdImmOp>(loc, t, m, i64(llvm::Log2_32(u)));
     Value span = b.create<SlldImmOp>(loc, t, q, i64(llvm::Log2_64(step * u)));
     Value mid = b.create<AdddOp>(loc, t, loop.getLowerBound(), span);
-    lvx_scf::ForOp unrolled = guard ? buildGuarded(b, loop, step, u, mid)
-                                    : buildUnrolled(b, loop, step, u, mid);
+    lvx_scf::ForOp unrolled =
+        guard ? buildGuarded(b, loop, step, u, mid)
+              : buildUnrolled(b, loop, step, u, mid, unmask ? &tail : nullptr);
+    if (unmask)
+      eraseDeadOps(unrolled.getBody());
     foldAndShare(unrolled);
     if (coalesce)
       coalesceLoop(unrolled, addressAnalysis);

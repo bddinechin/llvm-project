@@ -114,12 +114,37 @@
 // iteration that does not exist. So the same loop takes the remainder loop.
 // The decline is a remark, since the output alone is remainder=loop's.
 // REMARK-DAG: remark: remainder=guard declined: the body holds a loop-carried value; the remainder loop instead
-// REMARK-DAG: remark: remainder=guard declined: the body holds an operation that may raise FP flags; the remainder loop instead (lvx.ignore_fp_flags, -convert-to-lvx=ignore-fp-flags, lets it speculate)
+// REMARK-DAG: remark: remainder=guard declined: the body holds an operation that may raise FP flags in a copy past the count; the remainder loop instead (lvx.ignore_fp_flags, -convert-to-lvx=ignore-fp-flags, lets it speculate)
 //
 // GUARD-LABEL: lvx_func.func @saxpy_n_flags
 // GUARD-NOT: lvx.guarded
 // GUARD: lvx.unroll_remainder
 // GUARD: lvx_func.return
+//
+// A vector loop under its own tail mask takes the guard without
+// lvx.ignore_fp_flags. In the dead copy the `taild` mask has no lane set:
+// the masked store writes nothing and needs no guard (a guard and a `maskm`
+// prefix cannot share an instruction), the masked loads touch no memory and
+// return zeros, so they stay as they are rather than `.s`, and the FMA
+// computes 0 * 3.0 + 0, an exact zero that raises no flag.
+// GUARD-LABEL: lvx_func.func @vaxpy_tail
+// GUARD: lvx_scf.for
+// GUARD-NOT: {{lvx.guarded|masked_load u?s }}
+// GUARD: lvx.masked_store
+// GUARD-NOT: {{lvx.guarded|masked_load u?s }}
+// GUARD: lvx.masked_store
+// GUARD-NOT: {{lvx.guarded|lvx.unroll_remainder}}
+// GUARD: lvx_func.return
+//
+// The same loop scaled by an argument may not: 0 * inf raises invalid.
+// REMARK-DAG: remark: remainder=guard declined: the body holds an operation that may raise FP flags in a copy past the count
+// GUARD-LABEL: lvx_func.func @vaxpy_tail_arg
+// GUARD-NOT: lvx.guarded
+// GUARD: lvx.unroll_remainder
+//
+// A store under a mask that is not the loop's tail would need the guard as
+// well as its `maskm` prefix.
+// REMARK-DAG: remark: remainder=guard declined: the body holds a store under a mask other than the loop's tail; the remainder loop instead
 //
 // The run-time pipeline takes the guard for the loop tail's: the kernel,
 // which holds no instance of the last trip, stores plain and neither
@@ -269,6 +294,113 @@ lvx_func.func @saxpy_n_flags(%x: !lvx.reg<r0>, %y: !lvx.reg<r1>, %a: !lvx.reg<r2
     %vy = lvx.lwz %py, 0 : i64 {lvx.object = array<i64: 1, 1>} : (!lvx.reg) -> !lvx.reg
     %r = lvx.ffmaw %a, %vx, %vy : (!lvx.reg<r2>, !lvx.reg, !lvx.reg) -> !lvx.reg
     lvx.sw %r, %py, 0 : i64 {lvx.object = array<i64: 1, 1>} : (!lvx.reg, !lvx.reg)
+    lvx_scf.yield
+  }
+  lvx_func.return
+}
+
+// remainder=loop with the loop's tail mask: the unrolled loop runs full
+// iterations only, floor(n / 4) of them rounded down to the factor -- no
+// `addd_i 3` before the shift -- so its copies load and store unmasked and
+// the mask chains are gone; the remainder loop, at most four iterations of
+// which the last may be partial, keeps them.
+// LOOP-LABEL: lvx_func.func @vaxpy_tail
+// LOOP: %[[D:.*]] = lvx.sbfd
+// LOOP-NEXT: lvx.srsd_i %[[D]], 2
+// LOOP: lvx_scf.for
+// LOOP-NOT: {{taild|masked_|lvx.unroll_remainder}}
+// LOOP: lvx.s{{[qo]}}
+// LOOP-NOT: {{taild|masked_|lvx.unroll_remainder}}
+// LOOP: lvx_scf.for
+// LOOP: lvx.taild
+// LOOP: lvx.masked_store
+// LOOP: } {lvx.unroll_remainder}
+//
+// A constant count, 29 elements by 4 lanes and by 4 copies: seven full
+// iterations make one unrolled trip, unmasked, and the four left -- three
+// full, then the partial one at 28 -- are straight-line copies keeping the
+// mask.
+// LOOP-LABEL: lvx_func.func @vtail29
+// LOOP: lvx_scf.for
+// LOOP-NOT: {{taild|masked_}}
+// LOOP: lvx.so {{.*}}, 32 :
+// LOOP-COUNT-4: lvx.masked_store
+// LOOP-NOT: lvx_scf.for
+// LOOP: lvx_func.return
+
+lvx_func.func @vaxpy_tail(%x: !lvx.reg<r0>, %y: !lvx.reg<r1>, %n: !lvx.reg<r2>) {
+  %lo = lvx.li 0 : i64 : !lvx.reg
+  %hi = lvx.move %n : (!lvx.reg<r2>) -> !lvx.reg
+  %st = lvx.li 4 : i64 : !lvx.reg
+  %z = lvx.li 0 : i64 : !lvx.reg
+  %c = lvx.li 3.000000e+00 : f32 : !lvx.reg
+  %k = lvx.splatwq %c : (!lvx.reg) -> !lvx.pair
+  lvx_scf.for %lo : !lvx.reg to %hi : !lvx.reg step %st : !lvx.reg {
+  ^bb0(%i: !lvx.reg):
+    %left = lvx.sbfd %i, %hi : (!lvx.reg, !lvx.reg) -> !lvx.reg
+    %pos = lvx.maxd_i %left, 0 : i64 : (!lvx.reg) -> !lvx.reg
+    %t = lvx.taild v4 %z, %pos : (!lvx.reg, !lvx.reg) -> !lvx.reg
+    %m = lvx.extb4d %t : (!lvx.reg) -> !lvx.reg
+    %px = lvx.addx4d %i, %x : (!lvx.reg, !lvx.reg<r0>) -> !lvx.reg
+    %vx = lvx.masked_load %m, %px, 0 : i64 {lvx.object = array<i64: 0, 0>} : (!lvx.reg, !lvx.reg) -> !lvx.pair
+    %py = lvx.addx4d %i, %y : (!lvx.reg, !lvx.reg<r1>) -> !lvx.reg
+    %vy = lvx.masked_load %m, %py, 0 : i64 {lvx.object = array<i64: 1, 1>} : (!lvx.reg, !lvx.reg) -> !lvx.pair
+    %r = lvx.ffmawq %k, %vx, %vy : (!lvx.pair, !lvx.pair, !lvx.pair) -> !lvx.pair
+    lvx.masked_store %r, %m, %py, 0 : i64 {lvx.object = array<i64: 1, 1>} : (!lvx.pair, !lvx.reg, !lvx.reg)
+    lvx_scf.yield
+  }
+  lvx_func.return
+}
+
+lvx_func.func @vaxpy_tail_arg(%x: !lvx.reg<r0>, %y: !lvx.reg<r1>, %n: !lvx.reg<r2>, %a: !lvx.reg<r3>) {
+  %lo = lvx.li 0 : i64 : !lvx.reg
+  %hi = lvx.move %n : (!lvx.reg<r2>) -> !lvx.reg
+  %st = lvx.li 4 : i64 : !lvx.reg
+  %z = lvx.li 0 : i64 : !lvx.reg
+  %k = lvx.splatwq %a : (!lvx.reg<r3>) -> !lvx.pair
+  lvx_scf.for %lo : !lvx.reg to %hi : !lvx.reg step %st : !lvx.reg {
+  ^bb0(%i: !lvx.reg):
+    %left = lvx.sbfd %i, %hi : (!lvx.reg, !lvx.reg) -> !lvx.reg
+    %pos = lvx.maxd_i %left, 0 : i64 : (!lvx.reg) -> !lvx.reg
+    %t = lvx.taild v4 %z, %pos : (!lvx.reg, !lvx.reg) -> !lvx.reg
+    %m = lvx.extb4d %t : (!lvx.reg) -> !lvx.reg
+    %px = lvx.addx4d %i, %x : (!lvx.reg, !lvx.reg<r0>) -> !lvx.reg
+    %vx = lvx.masked_load %m, %px, 0 : i64 {lvx.object = array<i64: 0, 0>} : (!lvx.reg, !lvx.reg) -> !lvx.pair
+    %py = lvx.addx4d %i, %y : (!lvx.reg, !lvx.reg<r1>) -> !lvx.reg
+    %vy = lvx.masked_load %m, %py, 0 : i64 {lvx.object = array<i64: 1, 1>} : (!lvx.reg, !lvx.reg) -> !lvx.pair
+    %r = lvx.ffmawq %k, %vx, %vy : (!lvx.pair, !lvx.pair, !lvx.pair) -> !lvx.pair
+    lvx.masked_store %r, %m, %py, 0 : i64 {lvx.object = array<i64: 1, 1>} : (!lvx.pair, !lvx.reg, !lvx.reg)
+    lvx_scf.yield
+  }
+  lvx_func.return
+}
+
+lvx_func.func @masked_other(%x: !lvx.reg<r0>, %n: !lvx.reg<r1>, %m: !lvx.reg<r2>) attributes {lvx.ignore_fp_flags} {
+  %lo = lvx.li 0 : i64 : !lvx.reg
+  %hi = lvx.move %n : (!lvx.reg<r1>) -> !lvx.reg
+  %st = lvx.li 4 : i64 : !lvx.reg
+  lvx_scf.for %lo : !lvx.reg to %hi : !lvx.reg step %st : !lvx.reg {
+  ^bb0(%i: !lvx.reg):
+    %px = lvx.addx4d %i, %x : (!lvx.reg, !lvx.reg<r0>) -> !lvx.reg
+    %v = lvx.lq %px, 0 : i64 : (!lvx.reg) -> !lvx.pair
+    lvx.masked_store %v, %m, %px, 16 : i64 : (!lvx.pair, !lvx.reg<r2>, !lvx.reg)
+    lvx_scf.yield
+  }
+  lvx_func.return
+}
+
+lvx_func.func @vtail29(%x: !lvx.reg<r0>) {
+  %lo = lvx.li 0 : i64 : !lvx.reg
+  %hi = lvx.li 29 : i64 : !lvx.reg
+  %st = lvx.li 4 : i64 : !lvx.reg
+  lvx_scf.for %lo : !lvx.reg to %hi : !lvx.reg step %st : !lvx.reg {
+  ^bb0(%i: !lvx.reg):
+    %t = lvx.taild v4 %i, %hi : (!lvx.reg, !lvx.reg) -> !lvx.reg
+    %m = lvx.extb4d %t : (!lvx.reg) -> !lvx.reg
+    %px = lvx.addx4d %i, %x : (!lvx.reg, !lvx.reg<r0>) -> !lvx.reg
+    %v = lvx.masked_load %m, %px, 0 : i64 : (!lvx.reg, !lvx.reg) -> !lvx.pair
+    %w = lvx.faddwq %v, %v : (!lvx.pair, !lvx.pair) -> !lvx.pair
+    lvx.masked_store %w, %m, %px, 0 : i64 : (!lvx.pair, !lvx.reg, !lvx.reg)
     lvx_scf.yield
   }
   lvx_func.return

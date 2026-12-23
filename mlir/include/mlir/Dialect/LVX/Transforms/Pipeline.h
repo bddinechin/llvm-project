@@ -18,6 +18,8 @@
 
 #include "mlir/Dialect/LVX/Transforms/RegisterAllocation.h"
 #include "mlir/Dialect/LVXSCF/IR/LVXSCF.h"
+#include "mlir/IR/Builders.h"
+#include "mlir/IR/IRMapping.h"
 #include "mlir/Support/LLVM.h"
 
 namespace mlir {
@@ -36,6 +38,18 @@ namespace lvx {
 bool pipelineAllocates(lvx_scf::ForOp loop, ArrayRef<int64_t> dates,
                        int64_t ii,
                        unsigned maxRegisters = kDefaultMaxRegisters);
+
+/// Whether `mask` is `loop`'s tail mask, possibly widened to bytes by an
+/// `extb*d`: `taild(iv, ub)` or `taild(0, max(ub - iv, 0))`, at a lane count
+/// no wider than `step`. Every lane is set on an iteration that is not the
+/// last, and none on an iteration past the bound.
+bool isLoopTailMask(Value mask, lvx_scf::ForOp loop, int64_t step);
+
+/// The masked access `op` (`lvx.masked_load`/`masked_store`) as the plain
+/// access its `maskm` prefix governs, built at `b` with `map`'s operands:
+/// `lq`/`lo`, keeping the load's `variant`, or `sq`/`so`. The caller maps the
+/// result and copies the memory tags.
+Operation *plainAccess(OpBuilder &b, Operation *op, IRMapping &map);
 
 /// Every value `op` reads, as `fn(value, reader, operandIndex)` with `reader`
 /// the instruction that reads it: an `lvx.guarded` reads its condition itself
