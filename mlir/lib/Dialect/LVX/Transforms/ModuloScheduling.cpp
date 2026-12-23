@@ -657,6 +657,9 @@ LogicalResult mlir::lvx::moduloScheduleFunction(lvx_func::FuncOp func,
     if (isInnermostLoop(loop))
       loops.push_back(loop);
   });
+  if (o.inductiveRelaxation)
+    for (lvx_scf::ForOp loop : loops)
+      loop->setAttr(kRelaxAttr, UnitAttr::get(loop.getContext()));
 
   // One loop's schedule, from the engine asked for, and DSP if that fails.
   auto attempt = [&](lvx_scf::ForOp loop, FailureOr<ModuloProblem> &p,
@@ -761,6 +764,7 @@ struct LVXModuloSchedulePass
     o.fallback = fallback;
     o.keepDates = keepDates;
     o.addressAnalysis = addressAnalysis;
+    o.inductiveRelaxation = inductiveRelaxation;
     o.rcms.solver = rcmsSolver;
     o.rcms.seconds = rcmsSeconds;
     o.rcms.dir = rcmsDir;

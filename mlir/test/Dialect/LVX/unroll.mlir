@@ -11,6 +11,7 @@
 // RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-unroll{factor=2 remainder=guard coalesce=0},lvx-modulo-schedule{engine=dsp},lvx-pipeline))' | FileCheck %s --check-prefix=GPIPE
 // RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-unroll{factor=2 remainder=guard coalesce=0}))' -o /dev/null 2>&1 | FileCheck %s --check-prefix=REMARK
 // RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-unroll{factor=2},lvx-modulo-schedule{engine=dsp},lvx-pipeline))' | FileCheck %s --check-prefix=CPIPE
+// RUN: mlir-opt %s --pass-pipeline='builtin.module(any(lvx-unroll{factor=2},lvx-modulo-schedule{engine=dsp inductive-relaxation=true},lvx-pipeline))' | FileCheck %s --check-prefix=RELAX
 
 // AUTO-LABEL: lvx_func.func @saxpy
 // AUTO: %[[STEP:.*]] = lvx.li 2 : i64
@@ -335,6 +336,25 @@ lvx_func.func @saxpy_n_flags(%x: !lvx.reg<r0>, %y: !lvx.reg<r1>, %a: !lvx.reg<r2
 // CPIPE-NOT: {{taild|masked_|lvx.lq |lvx.sq }}
 // CPIPE: } {lvx.kernel_period
 // CPIPE: lvx.masked_store {{.*}} : (!lvx.quad
+//
+// Inductive relaxation: the kernel's x and y accesses each read one pointer,
+// an iter_arg bumped once a trip by the trip's 4 iterations of 32 bytes,
+// their displacements absorbing how far each is from it -- no `addx4d` of
+// the induction in the kernel, and an access after the bump reads the bumped
+// pointer, a trip's stride less.
+// RELAX-LABEL: lvx_func.func @vaxpy_tail
+// RELAX: lvx_scf.for {{.*}} iter_args(
+// RELAX-NEXT: ^bb0({{.*}}, %[[Y:arg[0-9]+]]: !lvx.reg, %[[X:arg[0-9]+]]: !lvx.reg):
+// RELAX-NOT: {{addx4d|taild|masked_}}
+// RELAX: lvx.lo %[[Y]], 128
+// RELAX-NOT: addx4d
+// RELAX: %[[Y1:.*]] = lvx.addd_i %[[Y]], 128
+// RELAX: lvx.so %{{.*}}, %[[Y1]], 0
+// RELAX: %[[X1:.*]] = lvx.addd_i %[[X]], 128
+// RELAX: lvx.lo %[[X1]], 0
+// RELAX-NOT: addx4d
+// RELAX: lvx_scf.yield {{.*}}, %[[Y1]], %[[X1]] :
+// RELAX: } {lvx.kernel_period
 //
 // Where a copy past the count could raise a flag -- the scale is an
 // argument, and 0 * inf is invalid -- the unrolled loop runs full iterations

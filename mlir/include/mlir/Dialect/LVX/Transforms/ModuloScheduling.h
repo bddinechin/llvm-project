@@ -57,6 +57,9 @@ class ParametricLabelCorrecting;
 /// framework for an engine whose dates fit the modulo reservation table,
 /// which DSP's do not.
 constexpr llvm::StringLiteral kKeepDatesAttr = "lvx.keep_dates";
+/// On a loop: build its pipeline with inductive relaxation (Pipeline.cpp),
+/// in the feasibility test's trials as in the construction itself.
+constexpr llvm::StringLiteral kRelaxAttr = "lvx.inductive_relaxation";
 /// On a kernel op, when its loop kept its dates: the cycle in the kernel the
 /// engine gave it, which `-lvx-schedule` releases it at and places first.
 /// An op the construction or the allocator added has none, and fills what
@@ -303,6 +306,9 @@ struct ModuloDriverOptions {
   bool keepDates = true;
   /// Exact memory distances from the addresses (AddressAnalysis.h).
   bool addressAnalysis = true;
+  /// Inductive relaxation in the kernels the feasibility test builds, and
+  /// marked on the loop (kRelaxAttr) for -lvx-pipeline.
+  bool inductiveRelaxation = false;
   RCMSOptions rcms;
 };
 

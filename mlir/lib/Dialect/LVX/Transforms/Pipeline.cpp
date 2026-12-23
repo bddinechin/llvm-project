@@ -94,6 +94,7 @@
 
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/MapVector.h"
+#include "llvm/ADT/SmallBitVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/Support/Debug.h"
 #include "llvm/Support/MathExtras.h"
@@ -301,6 +302,8 @@ public:
 
   unsigned getNumStages() const { return numStages; }
   unsigned getUnroll() const { return unroll; }
+  /// The kernel loop `emit` built, if any.
+  lvx_scf::ForOp getKernel() const { return kernelLoop; }
 
   /// Everything that can refuse, before anything is changed.
   LogicalResult plan();
@@ -351,6 +354,7 @@ private:
   LogicalResult emitRuntime();
 
   lvx_scf::ForOp loop;
+  lvx_scf::ForOp kernelLoop;
   ArrayRef<int64_t> dates;
   int64_t ii;
   std::optional<Bounds> bounds; // when constant
@@ -980,6 +984,7 @@ FailureOr<lvx_scf::ForOp> PipelineBuilder::buildKernel(OpBuilder &b,
         op->erase();
   }
   dateKernel(kernel);
+  kernelLoop = kernel;
   return kernel;
 }
 
@@ -1351,10 +1356,397 @@ static SmallVector<int64_t> alignViewDates(lvx_scf::ForOp loop,
   return out;
 }
 
+//===----------------------------------------------------------------------===//
+// Inductive relaxation (PaCT 1997 section 4; lvx-gcc's
+// -mlms-inductive-relaxation), on the kernel the construction built.
+//
+// Every address the kernel computes from its induction variable is
+// `inv + scale * iv + off`: a window iteration's is `addx<scale>d(iv + c,
+// inv)`, and an iter_arg holding one is the previous trip's, `scale * st`
+// less. Accesses whose bases share `inv` and `scale` differ only by a
+// constant, so they can all read ONE register, a pointer carried round the
+// kernel and bumped once a trip, each access's displacement absorbing how
+// far its address is from the pointer it reads -- which is what the paper's
+// relaxed reads of a simple induction are, with GCC's emission adjustment
+// (lms_relax_fix_insn) as the displacement. What goes: the window's
+// `addd_i`s of the induction, an `addx*d` per stream and iteration, and the
+// iter_args that carried addresses from one stage to a later one.
+//
+// The bump is placed at a cycle every read of the pointer before it precedes
+// and every read after it follows by the bump's latency, those after reading
+// the bumped value at one trip's stride less, and preferably at the cycle of
+// an address instruction that dies, whose issue slot it takes.
+//===----------------------------------------------------------------------===//
+
+namespace {
+/// `inv + scale * iv + off` over the kernel's induction variable `iv`; `inv`
+/// null for none.
+struct KernelAffine {
+  Value inv;
+  int64_t scale = 1;
+  int64_t off = 0;
+};
+
+class KernelRelaxer {
+public:
+  KernelRelaxer(lvx_scf::ForOp k, int64_t st)
+      : k(k), st(st), numOld(k.getInitArgs().size()) {}
+  unsigned run();
+
+private:
+  bool outside(Value v) const {
+    return !k->isAncestor(v.getParentRegion()->getParentOp());
+  }
+  std::optional<KernelAffine> affine(Value v, unsigned depth = 0);
+  static std::optional<int64_t> cycleOf(Operation *op) {
+    if (auto a = op->getAttrOfType<IntegerAttr>(kKernelCycleAttr))
+      return a.getInt();
+    return std::nullopt;
+  }
+  void sweep();
+
+  lvx_scf::ForOp k;
+  int64_t st;
+  /// The iter_args the construction made, before any pointer.
+  unsigned numOld;
+  DenseMap<Value, std::optional<KernelAffine>> memo;
+};
+} // namespace
+
+std::optional<KernelAffine> KernelRelaxer::affine(Value v, unsigned depth) {
+  if (auto it = memo.find(v); it != memo.end())
+    return it->second;
+  if (depth > 64)
+    return std::nullopt;
+  memo[v] = std::nullopt; // a cycle through iter_args is no address
+  Block *body = k.getBody();
+  std::optional<KernelAffine> r;
+  if (v == k.getInductionVar()) {
+    r = KernelAffine{Value(), 1, 0};
+  } else if (auto arg = dyn_cast<BlockArgument>(v)) {
+    if (arg.getOwner() == body && arg.getArgNumber() >= 1 &&
+        arg.getArgNumber() <= numOld) {
+      Value y = body->getTerminator()->getOperand(arg.getArgNumber() - 1);
+      if (std::optional<KernelAffine> a = affine(y, depth + 1))
+        r = KernelAffine{a->inv, a->scale, a->off - a->scale * st};
+    }
+  } else if (Operation *def = v.getDefiningOp();
+             def && def->getBlock() == body) {
+    auto shifted = [&](Value x, Value y, int64_t n) {
+      if (!outside(y))
+        return;
+      std::optional<KernelAffine> a = affine(x, depth + 1);
+      if (a && !a->inv)
+        r = KernelAffine{y, n * a->scale, n * a->off};
+    };
+    if (auto add = dyn_cast<AdddImmOp>(def)) {
+      auto c = dyn_cast<IntegerAttr>(add.getSigned10());
+      std::optional<KernelAffine> a = affine(add.getOperand(), depth + 1);
+      if (c && a)
+        r = KernelAffine{a->inv, a->scale, a->off + c.getInt()};
+    } else if (auto add = dyn_cast<AdddOp>(def)) {
+      shifted(add.getLhs(), add.getRhs(), 1);
+      if (!r)
+        shifted(add.getRhs(), add.getLhs(), 1);
+    } else if (auto x = dyn_cast<Addx2dOp>(def)) {
+      shifted(x.getLhs(), x.getRhs(), 2);
+    } else if (auto x = dyn_cast<Addx4dOp>(def)) {
+      shifted(x.getLhs(), x.getRhs(), 4);
+    } else if (auto x = dyn_cast<Addx8dOp>(def)) {
+      shifted(x.getLhs(), x.getRhs(), 8);
+    } else if (auto x = dyn_cast<Addx16dOp>(def)) {
+      shifted(x.getLhs(), x.getRhs(), 16);
+    }
+  }
+  memo[v] = r;
+  return r;
+}
+
+/// Erases what the kernel no longer reads, last first so a chain dies whole.
+/// Effect-free operations only, as buildKernel's own sweep.
+void KernelRelaxer::sweep() {
+  SmallVector<Operation *> ops;
+  for (Operation &op : k.getBody()->without_terminator())
+    ops.push_back(&op);
+  for (Operation *op : llvm::reverse(ops))
+    if (isMemoryEffectFree(op) && isOpTriviallyDead(op))
+      op->erase();
+}
+
+unsigned KernelRelaxer::run() {
+  Block *body = k.getBody();
+  auto periodAttr = k->getAttrOfType<IntegerAttr>(kKernelPeriodAttr);
+  if (!periodAttr)
+    return 0;
+  int64_t period = periodAttr.getInt();
+  bool keep = llvm::any_of(body->without_terminator(), [](Operation &op) {
+    return op.hasAttr(kKernelDateAttr);
+  });
+
+  // What each iter_arg yields, as an address, while the memo is valid: it is
+  // read again below only for an iter_arg the kernel stops reading.
+  SmallVector<std::optional<KernelAffine>> yieldAffine;
+  for (unsigned i = 0; i != numOld; ++i)
+    yieldAffine.push_back(affine(body->getTerminator()->getOperand(i)));
+
+  struct Read {
+    Operation *op;
+    Displacement d;
+    int64_t total; // displacement + the base's constant
+    int64_t cycle;
+  };
+  llvm::MapVector<std::pair<Value, int64_t>, SmallVector<Read>> groups;
+  for (Operation &op : body->without_terminator()) {
+    std::optional<Displacement> d = displacementOf(&op);
+    std::optional<int64_t> cycle = cycleOf(&op);
+    if (!d || !cycle)
+      continue;
+    std::optional<KernelAffine> a = affine(d->base->get());
+    if (!a || !a->inv || !llvm::is_contained({1, 2, 4, 8, 16}, a->scale))
+      continue;
+    int64_t disp = cast<IntegerAttr>(op.getAttr(d->attr)).getInt();
+    groups[{a->inv, a->scale}].push_back({&op, *d, disp + a->off, *cycle});
+  }
+
+  // One pointer per group: (group key, off0, the pointer's block argument).
+  struct Pointer {
+    Value inv;
+    int64_t scale, off0;
+    Value init;
+  };
+  SmallVector<Pointer> pointers;
+  SmallVector<Value> bumped;
+  Location loc = k.getLoc();
+  auto *yield = body->getTerminator();
+  unsigned relaxed = 0;
+
+  for (auto &[key, reads] : groups) {
+    auto [inv, scale] = key;
+    int64_t stride = scale * st;
+    // Candidate bump cycles: where an address instruction of this group sits
+    // (its slot frees), latest first, then every other cycle.
+    SmallVector<int64_t> preferred;
+    for (const Read &r : reads)
+      if (Operation *def = r.d.base->get().getDefiningOp();
+          def && def->getBlock() == body)
+        if (std::optional<int64_t> c = cycleOf(def))
+          preferred.push_back(*c);
+    llvm::sort(preferred, std::greater<int64_t>());
+    SmallVector<int64_t> candidates(preferred);
+    for (int64_t c = period - 1; c >= 0; --c)
+      candidates.push_back(c);
+
+    // The bump's latency to an access's base, from the first reader.
+    OpBuilder probe(yield);
+    // An address register's type, never `inv`'s: an invariant may be an
+    // argument pinned to its ABI register, and the pointer must not be.
+    Type t = reads.front().d.base->get().getType();
+    auto bumpProbe = probe.create<AdddImmOp>(loc, t,
+                                             reads.front().d.base->get(),
+                                             probe.getI64IntegerAttr(0));
+    int64_t lat = std::max<int64_t>(
+        1, rawLatencyOf(bumpProbe, 0, reads.front().op,
+                        reads.front().d.base->getOperandNumber()));
+    bumpProbe->erase();
+
+    // The first position in block order after which reads see the bump.
+    std::optional<int64_t> chosen;
+    Operation *before = nullptr; // the bump goes before this op
+    int64_t off0 = 0;
+    for (int64_t c : candidates) {
+      if (c + lat > period)
+        continue; // the next trip's first reads would not see it
+      bool ok = true;
+      Operation *at = nullptr;
+      int64_t lo = INT64_MAX, hi = INT64_MIN;
+      for (const Read &r : reads) {
+        bool after = r.cycle > c;
+        if (after && r.cycle < c + lat) {
+          ok = false;
+          break;
+        }
+        if (after && !at)
+          at = r.op;
+        if (!after && at) { // a read before the bump, below one after it
+          ok = false;
+          break;
+        }
+        int64_t v = r.total - (after ? stride : 0);
+        lo = std::min(lo, v);
+        hi = std::max(hi, v);
+      }
+      // off0 so that every displacement fits the short signed 10-bit form.
+      if (!ok || hi - lo > 1023)
+        continue;
+      chosen = c;
+      before = at;
+      off0 = lo;
+      break;
+    }
+    if (!chosen)
+      continue;
+
+    // The pointer: an iter_arg, `inv + scale * lb + off0` on entry.
+    OpBuilder pre(k);
+    Value lb = k.getLowerBound();
+    Value base;
+    switch (scale) {
+    case 1:
+      base = pre.create<AdddOp>(loc, t, lb, inv);
+      break;
+    case 2:
+      base = pre.create<Addx2dOp>(loc, t, lb, inv);
+      break;
+    case 4:
+      base = pre.create<Addx4dOp>(loc, t, lb, inv);
+      break;
+    case 8:
+      base = pre.create<Addx8dOp>(loc, t, lb, inv);
+      break;
+    default:
+      base = pre.create<Addx16dOp>(loc, t, lb, inv);
+      break;
+    }
+    Value init = addConstant(pre, loc, base, off0);
+    Value p = body->addArgument(t, loc);
+
+    OpBuilder in(before ? before : yield);
+    Value next = addConstant(in, loc, p, stride);
+    for (Operation *op = next.getDefiningOp(); op && op->getBlock() == body;
+         op = op->getNumOperands() ? op->getOperand(0).getDefiningOp()
+                                   : nullptr) {
+      op->setAttr(kKernelCycleAttr, in.getI64IntegerAttr(*chosen));
+      if (keep)
+        op->setAttr(kKernelDateAttr, in.getI64IntegerAttr(*chosen));
+      if (op->getNumOperands() && op->getOperand(0) == p)
+        break;
+    }
+    if (auto add = next.getDefiningOp<AdddOp>()) // a materialised stride
+      if (Operation *li = add.getRhs().getDefiningOp(); li &&
+                                                        li->getBlock() == body) {
+        li->setAttr(kKernelCycleAttr, in.getI64IntegerAttr(*chosen));
+        if (keep)
+          li->setAttr(kKernelDateAttr, in.getI64IntegerAttr(*chosen));
+      }
+
+    for (const Read &r : reads) {
+      bool after = r.cycle > *chosen;
+      r.d.base->set(after ? next : p);
+      int64_t disp = r.total - off0 - (after ? stride : 0);
+      auto old = cast<IntegerAttr>(r.op->getAttr(r.d.attr));
+      r.op->setAttr(r.d.attr, IntegerAttr::get(old.getType(), disp));
+      ++relaxed;
+    }
+    pointers.push_back({inv, scale, off0, init});
+    bumped.push_back(next);
+    LLVM_DEBUG(llvm::dbgs() << "lvx-pipeline: relaxed " << reads.size()
+                            << " accesses onto one pointer, scale " << scale
+                            << ", bumped by " << stride << " at cycle "
+                            << *chosen << "\n");
+  }
+  if (pointers.empty())
+    return 0;
+  for (Value v : bumped)
+    yield->insertOperands(yield->getNumOperands(), v);
+  sweep();
+
+  // The iter_args nothing reads any more: dropped, and a use after the
+  // kernel of one that held an address rebuilt from its pointer.
+  struct Rebuilt {
+    unsigned result;
+    unsigned pointer;
+    int64_t delta;
+  };
+  SmallVector<Rebuilt> rebuilt;
+  llvm::SmallBitVector drop(numOld);
+  for (bool changed = true; changed;) {
+    changed = false;
+    for (unsigned i = 0; i != numOld; ++i) {
+      if (drop[i] || !body->getArgument(1 + i).use_empty())
+        continue;
+      Value y = yield->getOperand(i);
+      std::optional<Rebuilt> rb;
+      memo.clear(); // ops are erased from here on
+      (void)y;
+      if (!k.getResult(i).use_empty()) {
+        const std::optional<KernelAffine> &a = yieldAffine[i];
+        if (!a)
+          continue;
+        for (auto [j, ptr] : llvm::enumerate(pointers))
+          if (ptr.inv == a->inv && ptr.scale == a->scale)
+            // The last trip's value: its pointer, bumped past that trip.
+            rb = Rebuilt{i, unsigned(j),
+                         a->off - ptr.off0 - ptr.scale * st};
+        if (!rb)
+          continue;
+        rebuilt.push_back(*rb);
+      }
+      drop.set(i);
+      yield->setOperand(i, body->getArgument(1 + i)); // placeholder, unread
+      changed = true;
+    }
+    sweep();
+  }
+
+  // Rebuild the loop over the iter_args kept and the pointers.
+  SmallVector<Value> inits;
+  SmallVector<unsigned> keptOld;
+  for (unsigned i = 0; i != numOld; ++i)
+    if (!drop[i]) {
+      inits.push_back(k.getInitArgs()[i]);
+      keptOld.push_back(i);
+    }
+  for (const Pointer &ptr : pointers)
+    inits.push_back(ptr.init);
+  SmallVector<Value> yields;
+  for (unsigned i : keptOld)
+    yields.push_back(yield->getOperand(i));
+  for (unsigned j = 0; j != pointers.size(); ++j)
+    yields.push_back(yield->getOperand(numOld + j));
+
+  OpBuilder b(k);
+  SmallVector<Type> types;
+  for (Value v : inits)
+    types.push_back(v.getType());
+  auto nk = b.create<lvx_scf::ForOp>(loc, types, k.getLowerBound(),
+                                     k.getUpperBound(), k.getStep(), inits);
+  nk->setDiscardableAttrs(k->getDiscardableAttrDictionary());
+  nk.getRegion().takeBody(k.getRegion());
+  Block *nb = nk.getBody();
+  OpBuilder(yield).create<lvx_scf::YieldOp>(loc, yields);
+  yield->erase();
+  for (int i = numOld - 1; i >= 0; --i)
+    if (drop[i])
+      nb->eraseArgument(1 + i);
+
+  // Results: the kept ones in order, then the pointers.
+  OpBuilder after(nk->getBlock(), std::next(Block::iterator(nk)));
+  for (auto [n, i] : llvm::enumerate(keptOld))
+    k.getResult(i).replaceAllUsesWith(nk.getResult(n));
+  for (const Rebuilt &rb : rebuilt) {
+    Value ptr = nk.getResult(keptOld.size() + rb.pointer);
+    k.getResult(rb.result).replaceAllUsesWith(
+        addConstant(after, loc, ptr, rb.delta));
+  }
+  k.erase();
+  k = nk;
+  return relaxed;
+}
+
+/// Relaxes `kernel`'s induction-derived addresses; the number of accesses
+/// moved onto a pointer.
+static unsigned relaxInductions(lvx_scf::ForOp kernel) {
+  std::optional<int64_t> st = constantOf(kernel.getStep());
+  if (!st)
+    return 0;
+  return KernelRelaxer(kernel, *st).run();
+}
+
 static LogicalResult buildPipeline(lvx_scf::ForOp loop,
                                    ArrayRef<int64_t> scheduled, int64_t ii,
                                    bool keepDates = false,
                                    bool unmaskTail = true) {
+  bool relax = loop->hasAttr(kRelaxAttr);
   std::optional<int64_t> step = constantOf(loop.getStep());
   if (!step || *step <= 0 || !llvm::isPowerOf2_64(*step))
     return loop.emitError("software pipelining needs a constant power-of-two "
@@ -1366,7 +1758,12 @@ static LogicalResult buildPipeline(lvx_scf::ForOp loop,
     return success(); // nothing in flight across the back edge
   if (failed(builder.plan()))
     return failure();
-  return builder.emit();
+  if (failed(builder.emit()))
+    return failure();
+  if (relax)
+    if (lvx_scf::ForOp kernel = builder.getKernel())
+      relaxInductions(kernel);
+  return success();
 }
 
 /// Removes the schedule's attributes from `loop` and its body.
@@ -1448,6 +1845,8 @@ struct LVXPipelinePass : public lvx::impl::LVXPipelinePassBase<LVXPipelinePass> 
       }
       bool keepDates = loop->hasAttr(kKeepDatesAttr);
       stripSchedule(loop);
+      if (inductiveRelaxation)
+        loop->setAttr(kRelaxAttr, UnitAttr::get(loop.getContext()));
 
       // What the construction refuses is an error: the schedule is wrong.
       // That is decided on a clone first, so the loop is still intact.

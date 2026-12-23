@@ -351,6 +351,13 @@ def LVXPipelinePass
            "Issue the loop-tail-masked accesses of the kernel unmasked when "
            "no kernel instance is of the last iteration (false keeps every "
            "mask, the before of a measurement)">,
+    Option<"inductiveRelaxation", "inductive-relaxation", "bool",
+           /*default=*/"false",
+           "Inductive relaxation (PaCT 1997 section 4): the kernel's "
+           "accesses whose addresses differ by constants read one pointer, "
+           "bumped once a trip, their displacements absorbing the "
+           "difference. Also set on a loop by -lvx-modulo-schedule's option "
+           "of the same name">,
   ];
 }
 
@@ -570,5 +577,10 @@ def LVXModuloSchedulePass
            "The dependence and lifetime rows: aggregated (one per arc) or "
            "disaggregated (one per arc and date, LAO's default), as lvx-gcc's "
            "-mlms-rcms-deps">,
+    Option<"inductiveRelaxation", "inductive-relaxation", "bool",
+           /*default=*/"false",
+           "Build each pipeline -- the feasibility test's trials and "
+           "-lvx-pipeline's -- with inductive relaxation, as lvx-gcc's "
+           "-mlms-inductive-relaxation">,
   ];
 }
