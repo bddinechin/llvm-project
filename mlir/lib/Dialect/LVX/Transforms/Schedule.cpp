@@ -955,7 +955,7 @@ private:
 /// What a taken branch costs beyond its own bundle: the cycles the pipeline
 /// spends refilling before the target's first bundle issues.
 ///
-/// Both figures are the description's: `Processor@minTaken`, 2 on LVX, is
+/// Both figures are the description's: `CPUCore@minTaken`, 2 on LVX, is
 /// what a branch deciding in ID costs, and each stage later costs a cycle
 /// more. `goto` writes the next PC in ID and `cb` in RR, after its comparison,
 /// so they cost 2 and 3 -- `takenBranchLatencyOf` reads that off the stage of
